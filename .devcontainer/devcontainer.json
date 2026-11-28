@@ -8,8 +8,7 @@
     "remoteUser": "vscode",
     "updateRemoteUserUID": true,
     "runArgs": [
-        "--device=/dev/kvm",
-        "--group-add=kvm"
+        "--device=/dev/kvm"
     ],
     "customizations": {
         "vscode": {
@@ -18,5 +17,5 @@
             ]
         }
     },
-    "postCreateCommand": "go version && qemu-system-x86_64 --version && make"
+    "postCreateCommand": "sudo groupadd -f -g $(stat -c %g /dev/kvm) kvm && sudo usermod -aG kvm vscode && go version && qemu-system-x86_64 --version && make"
 }
