@@ -5,9 +5,11 @@
         "context": ".."
     },
     "workspaceFolder": "/workspaces/hyve",
-    "remoteUser": "root",
+    "remoteUser": "vscode",
+    "updateRemoteUserUID": true,
     "runArgs": [
-        "--privileged"
+        "--device=/dev/kvm",
+        "--group-add=kvm"
     ],
     "customizations": {
         "vscode": {
