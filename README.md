@@ -262,6 +262,15 @@ on Fedora
 sudo dnf install virt-viewer
 ```
 
+By default QEMU runs without a local display (`-display none`); the console is
+reachable via VNC (`hyve console`). To additionally open a local VM window when
+running `hyved` on a desktop client, set `HYVE_QEMU_DISPLAY`, e.g.:
+```sh
+sudo HYVE_QEMU_DISPLAY=spice-app ./bin/hyved
+```
+`spice-app` requires the QEMU GUI/SPICE packages (e.g. `qemu-system-gui` on
+Debian/Ubuntu, `qemu-ui-spice-app` on Fedora).
+
 ```
 hyve console test
        │

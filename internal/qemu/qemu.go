@@ -5,8 +5,22 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 )
+
+// DisplayEnv names the environment variable that selects the QEMU display
+// backend (e.g. "spice-app", "gtk", "sdl"). Defaults to "none", which works
+// on headless hosts without the qemu-system-gui package; the VM console is
+// always reachable via VNC.
+const DisplayEnv = "HYVE_QEMU_DISPLAY"
+
+func qemuDisplay() string {
+	if d := strings.TrimSpace(os.Getenv(DisplayEnv)); d != "" {
+		return d
+	}
+	return "none"
+}
 
 type DriveType string
 
@@ -55,8 +69,7 @@ func New() *QEMU {
 
 func qemuBaseArgs() []string {
 	args := []string{
-		// "-display", "none",
-		"-display", "spice-app",
+		"-display", qemuDisplay(),
 		"-monitor", "none",
 		"-device", "virtio-vga",
 		"-cpu", "host",
