@@ -372,6 +372,47 @@ MAC 52:54:00:12:34:11
 ```
 </details>
 
+<details>
+ <summary><h3>HYVE - Dashboard (TUI)</h3></summary>
+
+`hyve dashboard` opens a terminal UI showing the resource usage of the host
+and of all VMs. Everything approaching a limit is highlighted and listed
+under **ALERTS** (yellow = warning, red = critical).
+
+```
+hyve dashboard
+      │
+      │ {"command":"stats"}  (every --interval)
+      ▼
+    hyved
+      ├── /proc/stat, /proc/meminfo, statfs   → host CPU, memory, swap, storage
+      ├── /proc/<qemu-pid>/stat + status      → VM CPU (of its vCPUs), host RSS
+      ├── qcow2 header + file blocks           → disk image virtual / allocated size
+      ├── QMP virtio-balloon guest-stats       → guest memory usage
+      └── QGA guest-get-fsinfo                 → guest filesystem usage
+```
+
+Shown values:
+
+| Section | Values |
+|---------|--------|
+| Host | CPU, memory, swap, storage of the VM state directory, allocated vCPU / RAM / provisioned disk (overcommit) |
+| VMs | CPU (relative to the vCPUs), memory (guest view via balloon, otherwise host RSS marked with `*`), fullest guest filesystem (otherwise image allocation), image sizes |
+| Alerts | every value above the thresholds, memory overcommit, thin-provisioned images that could outgrow the free storage |
+
+Options:
+
+```sh
+hyve dashboard --interval 2s --warn 75 --crit 90
+hyve dashboard --once   # print one snapshot, e.g. for scripts or ssh
+```
+
+Keys: `q` quit, `r` refresh, `s` change sorting (usage, name, cpu, memory, disk), `↑`/`↓` scroll.
+
+Guest memory requires the virtio balloon driver in the guest (included in
+the Linux kernel), guest filesystems require the QEMU guest agent.
+</details>
+
 ## Prerequisites to build from source
 
 - docker

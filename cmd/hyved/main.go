@@ -14,9 +14,11 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/devn-ch/hyve/internal/network"
 	"github.com/devn-ch/hyve/internal/qemu"
+	"github.com/devn-ch/hyve/internal/stats"
 	"github.com/devn-ch/hyve/internal/vm"
 )
 
@@ -54,6 +56,12 @@ type ListResponse struct {
 	VMs   []VMInfo `json:"vms,omitempty"`
 }
 
+type StatsResponse struct {
+	OK    bool            `json:"ok"`
+	Error string          `json:"error,omitempty"`
+	Stats *stats.Snapshot `json:"stats,omitempty"`
+}
+
 type managedVM struct {
 	info          vm.VM
 	qemu          *qemu.QEMU
@@ -70,12 +78,14 @@ type VMManager struct {
 	qmpDir     string
 	qgaDir     string
 	consoleDir string
+	collector  *stats.Collector
 }
 
 func NewVMManager(store *vm.Store) *VMManager {
 	return &VMManager{
 		vms:        make(map[string]*managedVM),
 		store:      store,
+		collector:  stats.NewCollector(store.BaseDir),
 		qmpDir:     qmpDir,
 		qgaDir:     qgaDir,
 		consoleDir: consoleDir,
@@ -313,6 +323,138 @@ func (m *VMManager) List() ([]VMInfo, error) {
 	}
 
 	return result, nil
+}
+
+// Stats returns resource usage of the host and all defined VMs.
+func (m *VMManager) Stats() (stats.Snapshot, error) {
+	definitions, err := m.store.List()
+	if err != nil {
+		return stats.Snapshot{}, err
+	}
+
+	sources := make([]stats.VMSource, 0, len(definitions))
+
+	m.mu.Lock()
+
+	for _, def := range definitions {
+		source := stats.VMSource{
+			Name:   def.Name,
+			State:  string(vm.StateStopped),
+			VCPUs:  def.CPUs,
+			Memory: def.Memory,
+		}
+
+		vmDir := filepath.Join(m.store.BaseDir, def.Name)
+
+		for _, drive := range def.Drives {
+			if drive.Type != vm.DriveTypeDisk {
+				continue
+			}
+
+			path := drive.Path
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(vmDir, path)
+			}
+
+			source.Disks = append(source.Disks, path)
+		}
+
+		if entry, exists := m.vms[def.Name]; exists {
+			source.State = string(entry.info.State)
+
+			switch entry.info.State {
+			case vm.StateRunning, vm.StateStopping:
+				source.PID = entry.qemu.PID()
+			}
+
+			if entry.info.State == vm.StateRunning {
+				source.GuestFS = guestFSQuery(entry.qemu)
+				source.GuestMemory = guestMemoryQuery(entry.qmpSocket)
+			}
+		}
+
+		sources = append(sources, source)
+	}
+
+	m.mu.Unlock()
+
+	return m.collector.Collect(sources), nil
+}
+
+// guestFSQuery returns a function reading the guest filesystems via QGA.
+// Bind mounts and subvolumes of the same device are reported only once.
+func guestFSQuery(q *qemu.QEMU) func() ([]stats.Filesystem, error) {
+	return func() ([]stats.Filesystem, error) {
+		filesystems, err := q.GuestFilesystems()
+		if err != nil {
+			return nil, err
+		}
+
+		seen := make(map[string]int)
+		result := make([]stats.Filesystem, 0, len(filesystems))
+
+		for _, fs := range filesystems {
+			if fs.TotalBytes == 0 {
+				continue
+			}
+
+			free := uint64(0)
+			if fs.TotalBytes > fs.UsedBytes {
+				free = fs.TotalBytes - fs.UsedBytes
+			}
+
+			entry := stats.Filesystem{
+				Path:  fs.Mountpoint,
+				Total: fs.TotalBytes,
+				Used:  fs.UsedBytes,
+				Free:  free,
+			}
+
+			key := fs.Name
+			if key == "" {
+				key = fs.Mountpoint
+			}
+
+			if i, dup := seen[key]; dup {
+				// Keep the shortest mountpoint, e.g. "/" over "/home".
+				if len(entry.Path) < len(result[i].Path) {
+					result[i] = entry
+				}
+
+				continue
+			}
+
+			seen[key] = len(result)
+			result = append(result, entry)
+		}
+
+		return result, nil
+	}
+}
+
+// guestMemoryQuery returns a function reading the guest memory statistics
+// of the balloon device via QMP.
+func guestMemoryQuery(qmpSocket string) func() (stats.GuestMemory, error) {
+	return func() (stats.GuestMemory, error) {
+		client, err := qemu.ConnectQMP(qmpSocket)
+		if err != nil {
+			return stats.GuestMemory{}, err
+		}
+
+		defer client.Close()
+
+		_ = client.SetDeadline(time.Now().Add(2 * time.Second))
+
+		mem, err := client.GuestMemoryStats()
+		if err != nil {
+			return stats.GuestMemory{}, err
+		}
+
+		return stats.GuestMemory{
+			Total:     mem.Total,
+			Available: mem.Available,
+		}, nil
+	}
 }
 
 func (m *VMManager) StopAll() {
@@ -649,6 +791,21 @@ func handleConnection(
 		_ = json.NewEncoder(conn).Encode(ListResponse{
 			OK:  true,
 			VMs: vms,
+		})
+
+	case "stats":
+		snapshot, err := manager.Stats()
+		if err != nil {
+			_ = json.NewEncoder(conn).Encode(StatsResponse{
+				OK:    false,
+				Error: err.Error(),
+			})
+			return
+		}
+
+		_ = json.NewEncoder(conn).Encode(StatsResponse{
+			OK:    true,
+			Stats: &snapshot,
 		})
 
 	case "console":

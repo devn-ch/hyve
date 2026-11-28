@@ -9,7 +9,8 @@ import (
 )
 
 type QMPClient struct {
-	conn net.Conn
+	conn   net.Conn
+	reader *bufio.Reader
 }
 
 type qmpGreeting struct {
@@ -35,8 +36,13 @@ func ConnectQMP(socketPath string) (*QMPClient, error) {
 	}
 
 	client := &QMPClient{
-		conn: conn,
+		conn:   conn,
+		reader: bufio.NewReader(conn),
 	}
+
+	// Do not hang forever if QEMU does not answer the handshake,
+	// e.g. because another client currently holds the monitor.
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 
 	if err := client.readGreeting(); err != nil {
 		conn.Close()
@@ -48,13 +54,13 @@ func ConnectQMP(socketPath string) (*QMPClient, error) {
 		return nil, err
 	}
 
+	_ = conn.SetDeadline(time.Time{})
+
 	return client, nil
 }
 
 func (c *QMPClient) readGreeting() error {
-	reader := bufio.NewReader(c.conn)
-
-	line, err := reader.ReadBytes('\n')
+	line, err := c.reader.ReadBytes('\n')
 	if err != nil {
 		return fmt.Errorf("read QMP greeting: %w", err)
 	}
@@ -84,24 +90,157 @@ func (c *QMPClient) execute(command string) error {
 		return fmt.Errorf("send QMP command: %w", err)
 	}
 
-	reader := bufio.NewReader(c.conn)
+	_, err = c.readResponse(command)
+	return err
+}
 
-	line, err := reader.ReadBytes('\n')
+type qmpResponse struct {
+	Event  string          `json:"event,omitempty"`
+	Return json.RawMessage `json:"return,omitempty"`
+	Error  *struct {
+		Class string `json:"class"`
+		Desc  string `json:"desc"`
+	} `json:"error,omitempty"`
+}
+
+// readResponse reads the next command response, skipping async events.
+func (c *QMPClient) readResponse(command string) (json.RawMessage, error) {
+	for {
+		line, err := c.reader.ReadBytes('\n')
+		if err != nil {
+			return nil, fmt.Errorf("read QMP response: %w", err)
+		}
+
+		var response qmpResponse
+
+		if err := json.Unmarshal(line, &response); err != nil {
+			return nil, fmt.Errorf("decode QMP response: %w", err)
+		}
+
+		if response.Event != "" {
+			continue
+		}
+
+		if response.Error != nil {
+			return nil, fmt.Errorf(
+				"QMP command %q failed: %s: %s",
+				command,
+				response.Error.Class,
+				response.Error.Desc,
+			)
+		}
+
+		return response.Return, nil
+	}
+}
+
+// executeWithArgs runs a QMP command with arguments and returns its result.
+func (c *QMPClient) executeWithArgs(
+	command string,
+	arguments map[string]interface{},
+) (json.RawMessage, error) {
+	data, err := json.Marshal(struct {
+		Execute   string                 `json:"execute"`
+		Arguments map[string]interface{} `json:"arguments,omitempty"`
+	}{
+		Execute:   command,
+		Arguments: arguments,
+	})
 	if err != nil {
-		return fmt.Errorf("read QMP response: %w", err)
+		return nil, err
 	}
 
-	var response map[string]interface{}
+	data = append(data, '\n')
 
-	if err := json.Unmarshal(line, &response); err != nil {
-		return fmt.Errorf("decode QMP response: %w", err)
+	if _, err := c.conn.Write(data); err != nil {
+		return nil, fmt.Errorf("send QMP command: %w", err)
 	}
 
-	if _, ok := response["error"]; ok {
-		return fmt.Errorf("QMP command %q failed", command)
+	return c.readResponse(command)
+}
+
+// BalloonDevicePath is the QOM path of the balloon device added by Start.
+const BalloonDevicePath = "/machine/peripheral/balloon0"
+
+// balloonPollingInterval is how often (in seconds) the guest reports
+// memory statistics through the balloon driver.
+const balloonPollingInterval = 2
+
+// GuestMemoryStats contains guest memory statistics reported by the
+// virtio-balloon driver. Values are in bytes.
+type GuestMemoryStats struct {
+	Total     uint64
+	Available uint64
+	Free      uint64
+}
+
+// ErrGuestMemoryStatsUnavailable is returned while the guest has not yet
+// reported memory statistics (e.g. no balloon driver in the guest).
+var ErrGuestMemoryStatsUnavailable = fmt.Errorf("guest memory statistics not available")
+
+// GuestMemoryStats reads the balloon statistics of the guest and enables
+// statistics polling if it is not active yet.
+func (c *QMPClient) GuestMemoryStats() (GuestMemoryStats, error) {
+	data, err := c.executeWithArgs("qom-get", map[string]interface{}{
+		"path":     BalloonDevicePath,
+		"property": "guest-stats",
+	})
+	if err != nil {
+		return GuestMemoryStats{}, err
 	}
 
-	return nil
+	var result struct {
+		Stats      map[string]int64 `json:"stats"`
+		LastUpdate int64            `json:"last-update"`
+	}
+
+	if err := json.Unmarshal(data, &result); err != nil {
+		return GuestMemoryStats{}, fmt.Errorf("decode guest-stats: %w", err)
+	}
+
+	if result.LastUpdate == 0 {
+		// Polling is disabled by default; enable it for the next call.
+		_, err := c.executeWithArgs("qom-set", map[string]interface{}{
+			"path":     BalloonDevicePath,
+			"property": "guest-stats-polling-interval",
+			"value":    balloonPollingInterval,
+		})
+		if err != nil {
+			return GuestMemoryStats{}, err
+		}
+
+		return GuestMemoryStats{}, ErrGuestMemoryStatsUnavailable
+	}
+
+	value := func(key string) uint64 {
+		if v, ok := result.Stats[key]; ok && v > 0 {
+			return uint64(v)
+		}
+
+		return 0
+	}
+
+	stats := GuestMemoryStats{
+		Total:     value("stat-total-memory"),
+		Available: value("stat-available-memory"),
+		Free:      value("stat-free-memory"),
+	}
+
+	if stats.Total == 0 {
+		return GuestMemoryStats{}, ErrGuestMemoryStatsUnavailable
+	}
+
+	// Older guest kernels do not report available memory.
+	if stats.Available == 0 {
+		stats.Available = stats.Free
+	}
+
+	return stats, nil
+}
+
+// SetDeadline sets the read and write deadline of the QMP connection.
+func (c *QMPClient) SetDeadline(t time.Time) error {
+	return c.conn.SetDeadline(t)
 }
 
 func (c *QMPClient) SystemPowerdown() error {
