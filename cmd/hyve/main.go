@@ -310,6 +310,9 @@ func main() {
 	case "console":
 		console()
 
+	case "dashboard":
+		dashboard()
+
 	default:
 		usage()
 		os.Exit(1)
@@ -826,6 +829,7 @@ func usage() {
 	fmt.Println("  hyve stop <name>")
 	fmt.Println("  hyve destroy <name>")
 	fmt.Println("  hyve console <name>")
+	fmt.Println("  hyve dashboard [options]")
 	fmt.Println()
 	fmt.Println("create options:")
 	fmt.Println("  --cpus <n>            Number of CPUs")
@@ -834,4 +838,10 @@ func usage() {
 	fmt.Println("  --network <mode>      nat, bridge, tap, or none")
 	fmt.Println("  --interface <name>    Bridge or TAP interface")
 	fmt.Println("  --mac <address>       MAC address")
+	fmt.Println()
+	fmt.Println("dashboard options:")
+	fmt.Println("  --interval <dur>      Refresh interval, e.g. 2s (default 2s)")
+	fmt.Println("  --warn <percent>      Warning threshold (default 75)")
+	fmt.Println("  --crit <percent>      Critical threshold (default 90)")
+	fmt.Println("  --once                Print a single snapshot and exit")
 }

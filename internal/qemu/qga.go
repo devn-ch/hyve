@@ -204,3 +204,33 @@ func qgaExecute(
 
 	return response.Return, nil
 }
+
+// GuestFilesystem is an entry of guest-get-fsinfo.
+type GuestFilesystem struct {
+	Name       string `json:"name"`
+	Mountpoint string `json:"mountpoint"`
+	Type       string `json:"type"`
+	UsedBytes  uint64 `json:"used-bytes"`
+	TotalBytes uint64 `json:"total-bytes"`
+}
+
+// GuestFilesystems returns the mounted filesystems of the guest including
+// their usage. Requires a guest agent that reports used-bytes/total-bytes.
+func (q *QEMU) GuestFilesystems() ([]GuestFilesystem, error) {
+	if q.qga == "" {
+		return nil, fmt.Errorf("QGA socket is not configured")
+	}
+
+	data, err := qgaExecute(q.qga, "guest-get-fsinfo", nil)
+	if err != nil {
+		return nil, err
+	}
+
+	var filesystems []GuestFilesystem
+
+	if err := json.Unmarshal(data, &filesystems); err != nil {
+		return nil, fmt.Errorf("decode guest filesystems: %w", err)
+	}
+
+	return filesystems, nil
+}

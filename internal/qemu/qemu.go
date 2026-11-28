@@ -146,6 +146,9 @@ func (q *QEMU) Start(ctx context.Context, cfg Config) error {
 		args = append(args,
 			"-qmp",
 			fmt.Sprintf("unix:%s,server=on,wait=off", cfg.QMPSocket),
+			// The balloon device reports guest memory statistics via QMP.
+			"-device",
+			"virtio-balloon-pci,id=balloon0",
 		)
 	}
 
@@ -226,6 +229,15 @@ func (q *QEMU) Stop() error {
 	}
 
 	return nil
+}
+
+// PID returns the process ID of the running QEMU process, or 0.
+func (q *QEMU) PID() int {
+	if q.cmd == nil || q.cmd.Process == nil {
+		return 0
+	}
+
+	return q.cmd.Process.Pid
 }
 
 func (q *QEMU) Wait() error {
