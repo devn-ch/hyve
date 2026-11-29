@@ -16,10 +16,46 @@ import (
 
 const defaultHeadlessListen = "127.0.0.1:5900"
 
+type viewerMode int
+
+const (
+	// viewerAuto starts remote-viewer only when a graphical display is
+	// available, so on a headless server the console is served only.
+	viewerAuto viewerMode = iota
+	viewerOn
+	viewerOff
+)
+
 type consoleOptions struct {
-	name     string
-	listen   string
-	noViewer bool
+	name   string
+	listen string
+	viewer viewerMode
+}
+
+// useViewer decides whether remote-viewer is started.
+func (o consoleOptions) useViewer(hasDisplay bool) bool {
+	switch o.viewer {
+	case viewerOn:
+		return true
+	case viewerOff:
+		return false
+	default:
+		return hasDisplay
+	}
+}
+
+// listenAddr returns the VNC proxy address: the --listen value, else a
+// random local port for an own viewer or a fixed, well-known port to
+// connect to when serving only.
+func (o consoleOptions) listenAddr(withViewer bool) string {
+	switch {
+	case o.listen != "":
+		return o.listen
+	case withViewer:
+		return "127.0.0.1:0"
+	default:
+		return defaultHeadlessListen
+	}
 }
 
 func parseConsoleArgs(args []string) (consoleOptions, error) {
@@ -46,8 +82,11 @@ func parseConsoleArgs(args []string) (consoleOptions, error) {
 
 			opts.listen = value
 
+		case "--viewer":
+			opts.viewer = viewerOn
+
 		case "--no-viewer":
-			opts.noViewer = true
+			opts.viewer = viewerOff
 
 		default:
 			if strings.HasPrefix(arg, "-") {
@@ -64,14 +103,6 @@ func parseConsoleArgs(args []string) (consoleOptions, error) {
 
 	if opts.name == "" {
 		return opts, fmt.Errorf("missing VM name")
-	}
-
-	if opts.listen == "" {
-		if opts.noViewer {
-			opts.listen = defaultHeadlessListen
-		} else {
-			opts.listen = "127.0.0.1:0"
-		}
 	}
 
 	return opts, nil
@@ -160,23 +191,18 @@ func console() {
 	opts, err := parseConsoleArgs(os.Args[2:])
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hyve: %v\n", err)
-		fmt.Fprintln(os.Stderr, "usage: hyve console <name> [--listen <addr>] [--no-viewer]")
+		fmt.Fprintln(os.Stderr, "usage: hyve console <name> [--listen <addr>] [--viewer|--no-viewer]")
 		os.Exit(1)
 	}
 
-	if !opts.noViewer && !hasGraphicalDisplay() {
-		fmt.Fprintln(os.Stderr, "hyve: no graphical display (DISPLAY/WAYLAND_DISPLAY not set), cannot start remote-viewer")
-		fmt.Fprintln(os.Stderr, "      in a container or over SSH, serve VNC only and connect from the host:")
-		fmt.Fprintf(os.Stderr, "        sudo ./bin/hyve console %s --no-viewer\n", opts.name)
-		fmt.Fprintf(os.Stderr, "        remote-viewer vnc://localhost:5900   (on the host)\n")
-		os.Exit(1)
-	}
+	withViewer := opts.useViewer(hasGraphicalDisplay())
+	listen := opts.listenAddr(withViewer)
 
 	consoleSocket := requestConsoleSocket(opts.name)
 
-	listener, err := net.Listen("tcp", opts.listen)
+	listener, err := net.Listen("tcp", listen)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "hyve: create VNC listener on %s: %v\n", opts.listen, err)
+		fmt.Fprintf(os.Stderr, "hyve: create VNC listener on %s: %v\n", listen, err)
 		os.Exit(1)
 	}
 	defer listener.Close()
@@ -205,9 +231,15 @@ func console() {
 
 	addr := listener.Addr().(*net.TCPAddr)
 
-	if opts.noViewer {
+	if !withViewer {
+		if opts.viewer == viewerAuto {
+			fmt.Println("No graphical display found, serving the console only (use --viewer to force remote-viewer).")
+		}
+
 		fmt.Printf("Console for VM %q served on vnc://%s\n", opts.name, addr)
-		fmt.Printf("Connect a viewer, e.g.: remote-viewer vnc://localhost:%d\n", addr.Port)
+		fmt.Println("Connect a viewer from your workstation:")
+		fmt.Printf("  ssh -L %d:localhost:%d <user>@<server>   (when hyve runs on a remote server)\n", addr.Port, addr.Port)
+		fmt.Printf("  remote-viewer vnc://localhost:%d\n", addr.Port)
 		fmt.Println("Press Ctrl+C to stop.")
 
 		sig := make(chan os.Signal, 1)

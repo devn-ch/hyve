@@ -7,15 +7,16 @@ import (
 
 func TestParseConsoleArgs(t *testing.T) {
 	tests := []struct {
-		args     []string
-		name     string
-		listen   string
-		noViewer bool
-		wantErr  bool
+		args    []string
+		name    string
+		listen  string
+		viewer  viewerMode
+		wantErr bool
 	}{
-		{args: []string{"mint"}, name: "mint", listen: "127.0.0.1:0"},
-		{args: []string{"mint", "--no-viewer"}, name: "mint", listen: "127.0.0.1:5900", noViewer: true},
-		{args: []string{"--no-viewer", "--listen", "0.0.0.0:5901", "mint"}, name: "mint", listen: "0.0.0.0:5901", noViewer: true},
+		{args: []string{"mint"}, name: "mint", viewer: viewerAuto},
+		{args: []string{"mint", "--no-viewer"}, name: "mint", viewer: viewerOff},
+		{args: []string{"mint", "--viewer"}, name: "mint", viewer: viewerOn},
+		{args: []string{"--no-viewer", "--listen", "0.0.0.0:5901", "mint"}, name: "mint", listen: "0.0.0.0:5901", viewer: viewerOff},
 		{args: []string{"mint", "--listen=:5902"}, name: "mint", listen: ":5902"},
 		{args: []string{}, wantErr: true},
 		{args: []string{"mint", "other"}, wantErr: true},
@@ -38,8 +39,39 @@ func TestParseConsoleArgs(t *testing.T) {
 			continue
 		}
 
-		if opts.name != tt.name || opts.listen != tt.listen || opts.noViewer != tt.noViewer {
+		if opts.name != tt.name || opts.listen != tt.listen || opts.viewer != tt.viewer {
 			t.Errorf("%v: got %+v", tt.args, opts)
+		}
+	}
+}
+
+func TestConsoleViewerDefault(t *testing.T) {
+	tests := []struct {
+		viewer     viewerMode
+		listen     string
+		hasDisplay bool
+		withViewer bool
+		addr       string
+	}{
+		// Server/container without display: serve only on the fixed port.
+		{viewer: viewerAuto, hasDisplay: false, withViewer: false, addr: "127.0.0.1:5900"},
+		// Desktop: open remote-viewer on a random local port.
+		{viewer: viewerAuto, hasDisplay: true, withViewer: true, addr: "127.0.0.1:0"},
+		{viewer: viewerOff, hasDisplay: true, withViewer: false, addr: "127.0.0.1:5900"},
+		{viewer: viewerOn, hasDisplay: false, withViewer: true, addr: "127.0.0.1:0"},
+		{viewer: viewerAuto, listen: "0.0.0.0:5905", hasDisplay: false, withViewer: false, addr: "0.0.0.0:5905"},
+	}
+
+	for _, tt := range tests {
+		opts := consoleOptions{name: "mint", viewer: tt.viewer, listen: tt.listen}
+
+		withViewer := opts.useViewer(tt.hasDisplay)
+		if withViewer != tt.withViewer {
+			t.Errorf("%+v display=%v: useViewer = %v", opts, tt.hasDisplay, withViewer)
+		}
+
+		if addr := opts.listenAddr(withViewer); addr != tt.addr {
+			t.Errorf("%+v display=%v: listenAddr = %q, want %q", opts, tt.hasDisplay, addr, tt.addr)
 		}
 	}
 }

@@ -271,25 +271,37 @@ sudo HYVE_QEMU_DISPLAY=spice-app ./bin/hyved
 `spice-app` requires the QEMU GUI/SPICE packages (e.g. `qemu-system-gui` on
 Debian/Ubuntu, `qemu-ui-spice-app` on Fedora).
 
-### Console from a dev container
+### Console on a server or in a dev container
 
-Inside the dev container there is no graphical display (and `sudo` drops
-`DISPLAY` anyway), so `remote-viewer` cannot open a window there. Run only the
-VNC proxy in the container and the viewer on the host:
+`hyve console` starts `remote-viewer` only when a graphical display is
+available (`DISPLAY` or `WAYLAND_DISPLAY`). On a headless server or in a dev
+container it serves the VNC console only, on `127.0.0.1:5900`, and you connect
+a viewer from your workstation:
 
 ```sh
-# in the container
-sudo ./bin/hyve console test --no-viewer
+# on the server
+sudo hyve console test
 ```
 
 ```sh
-# on the host (VS Code forwards port 5900 from the dev container)
+# on your workstation
+ssh -L 5900:localhost:5900 <user>@<server>
 remote-viewer vnc://localhost:5900
 ```
 
-Several viewers can connect at the same time. Use `--listen <addr>` to pick
-another address/port, e.g. `--listen 0.0.0.0:5900` when publishing the port
-with `docker run -p 5900:5900` instead of VS Code port forwarding.
+In a dev container, VS Code forwards port 5900, so `remote-viewer
+vnc://localhost:5900` on the host is enough.
+
+Under `sudo` on a desktop, `remote-viewer` is started as the invoking user so it
+may use your X/Wayland session.
+
+Options:
+* `--viewer` always starts `remote-viewer`
+* `--no-viewer` only serves VNC, even when a display is available
+* `--listen <addr>` picks another address/port, e.g. `--listen 0.0.0.0:5900`
+  when publishing the port with `docker run -p 5900:5900`
+
+Several viewers can connect at the same time.
 
 ```
 hyve console test
