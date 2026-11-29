@@ -271,6 +271,12 @@ sudo HYVE_QEMU_DISPLAY=spice-app ./bin/hyved
 `spice-app` requires the QEMU GUI/SPICE packages (e.g. `qemu-system-gui` on
 Debian/Ubuntu, `qemu-ui-spice-app` on Fedora).
 
+`hyve stop <VM>` sends an ACPI power button event and waits for the guest to
+shut down. Guests without an ACPI handler (e.g. Alpine without `acpid`) ignore
+it; after `HYVE_STOP_TIMEOUT` (default `60s`) QEMU is terminated via QMP `quit`
+and, if necessary, killed. Running `hyve stop <VM>` again while the VM is
+`stopping` forces it off immediately.
+
 ```
 hyve console test
        │

@@ -467,6 +467,8 @@ func stop() {
 	conn := connect()
 	defer conn.Close()
 
+	fmt.Printf("stopping VM %q ...\n", name)
+
 	request := Request{
 		Command: "stop",
 		Config: qemu.Config{

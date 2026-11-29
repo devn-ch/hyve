@@ -69,6 +69,32 @@ type managedVM struct {
 	qgaSocket     string
 	consoleSocket string
 	network       *network.Network
+	// done is closed once the QEMU process has exited and its
+	// resources have been released.
+	done chan struct{}
+}
+
+// Stop timeouts. The guest gets stopGracePeriod to react to the ACPI
+// power button before QEMU is terminated; each further escalation step
+// (QMP quit, SIGKILL) waits stopForcePeriod.
+var (
+	stopGracePeriod = durationFromEnv("HYVE_STOP_TIMEOUT", 60*time.Second)
+	stopForcePeriod = 10 * time.Second
+)
+
+func durationFromEnv(key string, fallback time.Duration) time.Duration {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return fallback
+	}
+
+	d, err := time.ParseDuration(value)
+	if err != nil || d <= 0 {
+		log.Printf("invalid %s=%q, using %s", key, value, fallback)
+		return fallback
+	}
+
+	return d
 }
 
 type VMManager struct {
@@ -164,6 +190,7 @@ func (m *VMManager) Start(ctx context.Context, cfg qemu.Config) error {
 		qmpSocket:     qmpSocket,
 		qgaSocket:     qgaSocket,
 		consoleSocket: consoleSocket,
+		done:          make(chan struct{}),
 	}
 
 	m.vms[cfg.Name] = entry
@@ -283,6 +310,7 @@ func (m *VMManager) Start(ctx context.Context, cfg qemu.Config) error {
 
 		m.mu.Lock()
 		defer m.mu.Unlock()
+		defer close(entry.done)
 
 		if waitErr != nil {
 			entry.info.State = vm.StateExited
@@ -480,6 +508,12 @@ func (m *VMManager) StopAll() {
 	}
 }
 
+// Stop shuts a VM down and waits until the QEMU process has exited.
+//
+// It first sends an ACPI power button event. If the guest does not shut
+// down within stopGracePeriod (e.g. Alpine without acpid), QEMU is told to
+// quit via QMP and finally killed. Calling Stop on a VM that is already
+// stopping skips the graceful step and forces it off.
 func (m *VMManager) Stop(name string) error {
 	m.mu.Lock()
 
@@ -489,7 +523,14 @@ func (m *VMManager) Stop(name string) error {
 		return fmt.Errorf("VM %q is not running", name)
 	}
 
-	if entry.info.State != vm.StateRunning {
+	force := false
+
+	switch entry.info.State {
+	case vm.StateRunning:
+		entry.info.State = vm.StateStopping
+	case vm.StateStopping:
+		force = true
+	default:
 		state := entry.info.State
 		m.mu.Unlock()
 
@@ -500,30 +541,69 @@ func (m *VMManager) Stop(name string) error {
 		)
 	}
 
-	entry.info.State = vm.StateStopping
-
-	qmpSocket := entry.qmpSocket
-
 	m.mu.Unlock()
 
-	log.Printf("stopping VM %q via QMP", name)
+	waitExit := func(timeout time.Duration) bool {
+		select {
+		case <-entry.done:
+			return true
+		case <-time.After(timeout):
+			return false
+		}
+	}
 
-	client, err := qemu.ConnectQMP(qmpSocket)
+	if !force {
+		log.Printf("stopping VM %q via QMP", name)
+
+		if err := qmpCommand(entry.qmpSocket, (*qemu.QMPClient).SystemPowerdown); err != nil {
+			log.Printf("QMP system_powerdown for VM %q: %v", name, err)
+		} else if waitExit(stopGracePeriod) {
+			return nil
+		} else {
+			log.Printf("VM %q did not shut down within %s (does the guest handle ACPI, e.g. acpid?)",
+				name, stopGracePeriod)
+		}
+	} else {
+		log.Printf("force stopping VM %q", name)
+	}
+
+	log.Printf("terminating QEMU of VM %q via QMP quit", name)
+
+	if err := qmpCommand(entry.qmpSocket, (*qemu.QMPClient).Quit); err != nil {
+		log.Printf("QMP quit for VM %q: %v", name, err)
+
+		if err := entry.qemu.Stop(); err != nil {
+			log.Printf("SIGTERM for VM %q: %v", name, err)
+		}
+	}
+
+	if waitExit(stopForcePeriod) {
+		return nil
+	}
+
+	log.Printf("killing QEMU of VM %q", name)
+
+	if err := entry.qemu.Kill(); err != nil {
+		return fmt.Errorf("kill VM %q: %w", name, err)
+	}
+
+	if !waitExit(stopForcePeriod) {
+		return fmt.Errorf("VM %q did not exit after SIGKILL", name)
+	}
+
+	return nil
+}
+
+// qmpCommand connects to a QMP socket and runs a single command.
+func qmpCommand(socket string, command func(*qemu.QMPClient) error) error {
+	client, err := qemu.ConnectQMP(socket)
 	if err != nil {
-		return fmt.Errorf("connect to QMP: %w", err)
+		return err
 	}
 
 	defer client.Close()
 
-	if err := client.SystemPowerdown(); err != nil {
-		return fmt.Errorf(
-			"QMP system_powerdown for VM %q: %w",
-			name,
-			err,
-		)
-	}
-
-	return nil
+	return command(client)
 }
 
 func (m *VMManager) Destroy(name string) error {
