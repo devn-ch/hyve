@@ -39,18 +39,6 @@ type Definition struct {
 	UserData string `json:"-"`
 }
 
-// BootFromCDROM reports whether the VM has a CD-ROM to boot from, e.g. an
-// installer ISO. The cloud-init seed ISO is not bootable and is ignored.
-func (d Definition) BootFromCDROM() bool {
-	for _, drive := range d.Drives {
-		if drive.Type == DriveTypeCDROM && !drive.Seed {
-			return true
-		}
-	}
-
-	return false
-}
-
 type Store struct {
 	BaseDir string
 }
@@ -115,6 +103,75 @@ func (s *Store) Create(def Definition) error {
 
 	if err := os.WriteFile(path, data, 0644); err != nil {
 		_ = os.RemoveAll(vmDir)
+		return fmt.Errorf("write VM definition: %w", err)
+	}
+
+	return nil
+}
+
+// HasCDROM reports whether the definition contains a CD-ROM drive to boot
+// from, e.g. an installer ISO. The cloud-init seed ISO is not bootable and
+// does not count.
+func (d Definition) HasCDROM() bool {
+	for _, drive := range d.Drives {
+		if drive.Type == DriveTypeCDROM && !drive.Seed {
+			return true
+		}
+	}
+
+	return false
+}
+
+// RemoveCDROMs removes all CD-ROM drives except the cloud-init seed ISO from
+// the VM definition, so the VM boots from its disk on the next start. It
+// returns the removed drives.
+func (s *Store) RemoveCDROMs(name string) ([]Drive, error) {
+	def, err := s.Load(name)
+	if err != nil {
+		return nil, err
+	}
+
+	kept := make([]Drive, 0, len(def.Drives))
+	removed := make([]Drive, 0)
+
+	for _, drive := range def.Drives {
+		if drive.Type == DriveTypeCDROM && !drive.Seed {
+			removed = append(removed, drive)
+			continue
+		}
+
+		kept = append(kept, drive)
+	}
+
+	if len(removed) == 0 {
+		return nil, fmt.Errorf("VM %q has no cdrom drive", name)
+	}
+
+	def.Drives = kept
+
+	if err := s.save(def); err != nil {
+		return nil, err
+	}
+
+	return removed, nil
+}
+
+// save atomically replaces the stored definition of an existing VM.
+func (s *Store) save(def Definition) error {
+	data, err := json.MarshalIndent(def, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode VM definition: %w", err)
+	}
+
+	path := filepath.Join(s.BaseDir, def.Name, "vm.json")
+	tmp := path + ".tmp"
+
+	if err := os.WriteFile(tmp, data, 0644); err != nil {
+		return fmt.Errorf("write VM definition: %w", err)
+	}
+
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
 		return fmt.Errorf("write VM definition: %w", err)
 	}
 

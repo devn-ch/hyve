@@ -36,6 +36,14 @@ type Drive struct {
 	ReadOnly bool
 	// Image is a disk image (e.g. a cloud image) the disk is created from.
 	Image string `json:",omitempty"`
+	// Seed marks the cloud-init seed ISO, which hyve eject keeps.
+	Seed bool `json:",omitempty"`
+}
+
+// CDROMDeviceID returns the block device ID of the n-th CD-ROM drive
+// (counted from 0). It is used to eject the medium via QMP.
+func CDROMDeviceID(n int) string {
+	return fmt.Sprintf("cdrom%d", n)
 }
 
 type ConsoleType string
@@ -123,6 +131,8 @@ func (q *QEMU) Start(ctx context.Context, cfg Config) error {
 		)
 	}
 
+	cdromIndex := 0
+
 	for _, drive := range cfg.Drives {
 		switch drive.Type {
 		case DriveTypeDisk:
@@ -138,10 +148,13 @@ func (q *QEMU) Start(ctx context.Context, cfg Config) error {
 			args = append(args,
 				"-drive",
 				fmt.Sprintf(
-					"file=%s,media=cdrom,readonly=on",
+					"file=%s,media=cdrom,readonly=on,id=%s",
 					drive.Path,
+					CDROMDeviceID(cdromIndex),
 				),
 			)
+
+			cdromIndex++
 
 		default:
 			return fmt.Errorf("unsupported drive type %q", drive.Type)

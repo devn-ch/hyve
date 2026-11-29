@@ -156,6 +156,7 @@ hyve run
   user `alpine`.
 * cloud-init runs on the first boot only (per instance-id); changing the
   user-data of an existing VM requires recreating it.
+* `hyve eject` keeps the seed ISO; it only removes installer CD-ROMs.
 </details>
 
 
@@ -606,6 +607,14 @@ start this VM
 ```sh
 ./bin/hyve run test
 ```
+
+after the OS installation, remove the installer ISO, so the VM boots from its disk
+```sh
+./bin/hyve eject test
+```
+This removes the cdrom drive from the VM definition. If the VM is running, the
+medium is also ejected immediately, so a reboot from inside the guest (e.g. at
+the end of the installer) no longer boots the live ISO again.
 
 create a VM config with a bridge network
 ```sh
