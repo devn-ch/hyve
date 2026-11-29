@@ -122,7 +122,7 @@ func TestStopGraceful(t *testing.T) {
 
 	m, commands := newStopTestManager(t, true)
 
-	if err := m.Stop("alpine"); err != nil {
+	if err := m.Stop("alpine", false); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
 
@@ -140,7 +140,7 @@ func TestStopEscalatesWhenGuestIgnoresACPI(t *testing.T) {
 
 	start := time.Now()
 
-	if err := m.Stop("alpine"); err != nil {
+	if err := m.Stop("alpine", false); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
 
@@ -160,13 +160,34 @@ func TestStopForcesWhenAlreadyStopping(t *testing.T) {
 	m, commands := newStopTestManager(t, false)
 	m.vms["alpine"].info.State = vm.StateStopping
 
-	if err := m.Stop("alpine"); err != nil {
+	if err := m.Stop("alpine", false); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
 
 	for _, c := range commands() {
 		if c == "system_powerdown" {
 			t.Fatalf("forced stop must not wait for ACPI: %v", commands())
+		}
+	}
+}
+
+func TestStopForceSkipsGracefulShutdown(t *testing.T) {
+	withStopTimeouts(t, time.Hour, time.Second)
+
+	m, commands := newStopTestManager(t, true)
+
+	if err := m.Stop("alpine", true); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+
+	got := commands()
+	if len(got) == 0 || got[len(got)-1] != "quit" {
+		t.Fatalf("expected QMP quit, got %v", got)
+	}
+
+	for _, c := range got {
+		if c == "system_powerdown" {
+			t.Fatalf("forced stop must not send ACPI: %v", got)
 		}
 	}
 }

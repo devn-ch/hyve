@@ -234,3 +234,46 @@ func (q *QEMU) GuestFilesystems() ([]GuestFilesystem, error) {
 
 	return filesystems, nil
 }
+
+// GuestShutdown asks the guest agent to power the guest off. The agent does
+// not answer a successful guest-shutdown, so a missing response is not an
+// error; only a reported QGA error is.
+func (q *QEMU) GuestShutdown() error {
+	if q.qga == "" {
+		return fmt.Errorf("QGA socket is not configured")
+	}
+
+	conn, err := net.DialTimeout("unix", q.qga, 2*time.Second)
+	if err != nil {
+		return fmt.Errorf("connect to QGA: %w", err)
+	}
+	defer conn.Close()
+
+	_ = conn.SetDeadline(time.Now().Add(time.Second))
+
+	request := qgaRequest{
+		Execute:   "guest-shutdown",
+		Arguments: map[string]interface{}{"mode": "powerdown"},
+	}
+
+	if err := json.NewEncoder(conn).Encode(request); err != nil {
+		return fmt.Errorf("send QGA request: %w", err)
+	}
+
+	var response qgaResponse
+
+	if err := json.NewDecoder(conn).Decode(&response); err != nil {
+		// No response (timeout/EOF) is the expected success case.
+		return nil
+	}
+
+	if response.Error != nil {
+		return fmt.Errorf(
+			"QGA command guest-shutdown failed: %s: %s",
+			response.Error.Class,
+			response.Error.Desc,
+		)
+	}
+
+	return nil
+}

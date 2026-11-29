@@ -32,6 +32,7 @@ const (
 type Request struct {
 	Command string      `json:"command"`
 	Config  qemu.Config `json:"config"`
+	Force   bool        `json:"force,omitempty"`
 }
 
 type Response struct {
@@ -74,12 +75,12 @@ type managedVM struct {
 	done chan struct{}
 }
 
-// Stop timeouts. The guest gets stopGracePeriod to react to the ACPI
-// power button before QEMU is terminated; each further escalation step
-// (QMP quit, SIGKILL) waits stopForcePeriod.
+// Stop timeouts. The guest gets stopGracePeriod to shut down after a
+// guest agent or ACPI request before QEMU is terminated; each further
+// escalation step (QMP quit, SIGKILL) waits stopForcePeriod.
 var (
-	stopGracePeriod = durationFromEnv("HYVE_STOP_TIMEOUT", 60*time.Second)
-	stopForcePeriod = 10 * time.Second
+	stopGracePeriod = durationFromEnv("HYVE_STOP_TIMEOUT", 30*time.Second)
+	stopForcePeriod = 5 * time.Second
 )
 
 func durationFromEnv(key string, fallback time.Duration) time.Duration {
@@ -510,11 +511,12 @@ func (m *VMManager) StopAll() {
 
 // Stop shuts a VM down and waits until the QEMU process has exited.
 //
-// It first sends an ACPI power button event. If the guest does not shut
-// down within stopGracePeriod (e.g. Alpine without acpid), QEMU is told to
-// quit via QMP and finally killed. Calling Stop on a VM that is already
-// stopping skips the graceful step and forces it off.
-func (m *VMManager) Stop(name string) error {
+// A responding guest agent is asked to power off (fast and reliable);
+// otherwise an ACPI power button event is sent. If the guest does not shut
+// down within stopGracePeriod (e.g. Alpine without acpid or guest agent),
+// QEMU is told to quit via QMP and finally killed. With force, or when the
+// VM is already stopping, the graceful step is skipped.
+func (m *VMManager) Stop(name string, force bool) error {
 	m.mu.Lock()
 
 	entry, exists := m.vms[name]
@@ -522,8 +524,6 @@ func (m *VMManager) Stop(name string) error {
 		m.mu.Unlock()
 		return fmt.Errorf("VM %q is not running", name)
 	}
-
-	force := false
 
 	switch entry.info.State {
 	case vm.StateRunning:
@@ -552,18 +552,14 @@ func (m *VMManager) Stop(name string) error {
 		}
 	}
 
-	if !force {
-		log.Printf("stopping VM %q via QMP", name)
-
-		if err := qmpCommand(entry.qmpSocket, (*qemu.QMPClient).SystemPowerdown); err != nil {
-			log.Printf("QMP system_powerdown for VM %q: %v", name, err)
-		} else if waitExit(stopGracePeriod) {
+	if !force && m.requestGuestShutdown(name, entry) {
+		if waitExit(stopGracePeriod) {
 			return nil
-		} else {
-			log.Printf("VM %q did not shut down within %s (does the guest handle ACPI, e.g. acpid?)",
-				name, stopGracePeriod)
 		}
-	} else {
+
+		log.Printf("VM %q did not shut down within %s (install qemu-guest-agent or acpid in the guest)",
+			name, stopGracePeriod)
+	} else if force {
 		log.Printf("force stopping VM %q", name)
 	}
 
@@ -592,6 +588,29 @@ func (m *VMManager) Stop(name string) error {
 	}
 
 	return nil
+}
+
+// requestGuestShutdown asks the guest to power off, preferring the guest
+// agent over ACPI. It reports whether a request was delivered.
+func (m *VMManager) requestGuestShutdown(name string, entry *managedVM) bool {
+	if err := entry.qemu.GuestPing(); err == nil {
+		log.Printf("stopping VM %q via guest agent", name)
+
+		if err := entry.qemu.GuestShutdown(); err == nil {
+			return true
+		} else {
+			log.Printf("QGA guest-shutdown for VM %q: %v", name, err)
+		}
+	}
+
+	log.Printf("stopping VM %q via QMP (ACPI)", name)
+
+	if err := qmpCommand(entry.qmpSocket, (*qemu.QMPClient).SystemPowerdown); err != nil {
+		log.Printf("QMP system_powerdown for VM %q: %v", name, err)
+		return false
+	}
+
+	return true
 }
 
 // qmpCommand connects to a QMP socket and runs a single command.
@@ -829,7 +848,7 @@ func handleConnection(
 		})
 
 	case "stop":
-		err := manager.Stop(request.Config.Name)
+		err := manager.Stop(request.Config.Name, request.Force)
 
 		if err != nil {
 			_ = json.NewEncoder(conn).Encode(Response{
