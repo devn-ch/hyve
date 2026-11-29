@@ -21,6 +21,7 @@ const socketPath = "/run/hyve/hyved.sock"
 type Request struct {
 	Command string      `json:"command"`
 	Config  qemu.Config `json:"config"`
+	Force   bool        `json:"force,omitempty"`
 }
 
 type Response struct {
@@ -538,21 +539,41 @@ func create(cfg qemu.Config) {
 }
 
 func stop() {
-	if len(os.Args) < 3 {
+	var (
+		name  string
+		force bool
+	)
+
+	for _, arg := range os.Args[2:] {
+		switch arg {
+		case "-f", "--force":
+			force = true
+		default:
+			if name != "" || strings.HasPrefix(arg, "-") {
+				fmt.Fprintf(os.Stderr, "hyve: unexpected argument %q\n", arg)
+				os.Exit(1)
+			}
+
+			name = arg
+		}
+	}
+
+	if name == "" {
 		fmt.Fprintln(os.Stderr, "hyve: VM name is required")
 		os.Exit(1)
 	}
 
-	name := os.Args[2]
-
 	conn := connect()
 	defer conn.Close()
+
+	fmt.Printf("stopping VM %q ...\n", name)
 
 	request := Request{
 		Command: "stop",
 		Config: qemu.Config{
 			Name: name,
 		},
+		Force: force,
 	}
 
 	if err := json.NewEncoder(conn).Encode(request); err != nil {
@@ -766,7 +787,7 @@ func usage() {
 	fmt.Println("  hyve run [name]")
 	fmt.Println("  hyve info [name]")
 	fmt.Println("  hyve list")
-	fmt.Println("  hyve stop <name>")
+	fmt.Println("  hyve stop [--force] <name>")
 	fmt.Println("  hyve destroy <name>")
 	fmt.Println("  hyve console <name> [options]")
 	fmt.Println("  hyve dashboard [options]")

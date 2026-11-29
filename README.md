@@ -247,6 +247,38 @@ Activate the QEMU guest agent feature in your VM.
 ```sh
 sudo systemctl enable --now qemu-guest-agent
 ```
+
+Current implementation:
+```
+hyve stop <VM>
+   │
+   ▼
+  guest agent responds?
+   ├── yes → QGA guest-shutdown
+   └── no  → QMP system_powerdown (ACPI)
+   │
+   ├── guest shuts down → done
+   │
+   └── HYVE_STOP_TIMEOUT (default 30s)
+           │
+           ▼
+        QMP quit (or SIGTERM)
+           │
+           └── 5s → SIGKILL
+```
+
+The fastest clean shutdown is via the guest agent. Guests without guest agent
+and ACPI handler (e.g. a plain Alpine) ignore the request and are terminated
+after `HYVE_STOP_TIMEOUT`, e.g. `sudo HYVE_STOP_TIMEOUT=10s ./bin/hyved`.
+`hyve stop --force <VM>` (or `hyve stop <VM>` again while the VM is
+`stopping`) skips the clean shutdown and turns the VM off immediately.
+
+On Alpine, install the guest agent and/or enable ACPI handling:
+```sh
+apk add qemu-guest-agent
+rc-update add qemu-guest-agent default && rc-service qemu-guest-agent start
+rc-update add acpid default && rc-service acpid start
+```
 </details>
 
 

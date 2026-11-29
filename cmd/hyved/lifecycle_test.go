@@ -83,7 +83,7 @@ func TestVMManagerLifecycle(t *testing.T) {
 		if entry != nil {
 			switch entry.info.State {
 			case vm.StateRunning:
-				if err := manager.Stop(lifecycleVMName); err != nil {
+				if err := manager.Stop(lifecycleVMName, false); err != nil {
 					t.Logf("cleanup stop: %v", err)
 					_ = entry.qemu.Stop()
 				}
@@ -115,7 +115,7 @@ func TestVMManagerLifecycle(t *testing.T) {
 			}
 
 			t.Log("stopping VM")
-			if err := manager.Stop(lifecycleVMName); err != nil {
+			if err := manager.Stop(lifecycleVMName, false); err != nil {
 				t.Fatalf("stop VM: %v", err)
 			}
 
