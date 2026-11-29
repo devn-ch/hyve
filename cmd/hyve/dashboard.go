@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -136,7 +137,7 @@ func dashboard() {
 func fetchStats() (*stats.Snapshot, error) {
 	conn, err := net.DialTimeout("unix", socketPath, 2*time.Second)
 	if err != nil {
-		return nil, fmt.Errorf("connect to hyved: %w", err)
+		return nil, errors.New(connectError(err))
 	}
 	defer conn.Close()
 

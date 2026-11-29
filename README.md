@@ -1137,6 +1137,21 @@ hyved does not need to run as root. The systemd unit
 | QEMU, `qemu-img`, `xorriso` | `hyve` | none | QEMU receives the open TAP descriptor (`-netdev tap,fd=3`) |
 | `hyve` CLI | root or a member of group `hyve` | none | access to `/run/hyve/hyved.sock` |
 
+### Use hyve without sudo
+
+hyved gives the group `hyve` access to its socket (`0660`, group set via
+`HYVE_SOCKET_GROUP`, default `hyve`). Add administrators to it:
+```sh
+sudo usermod -aG hyve $USER    # then log in again
+hyve list
+```
+
+Membership in `hyve` means full control over all VMs, including attaching
+any file the user `hyve` can read as a disk. Grant it like administrative
+access to HYVE. `hyve console` works without access to
+`/run/hyve/console`: hyved opens the VNC connection and passes it to the
+CLI as a file descriptor.
+
 Why this matters: QEMU emulates devices for the guest and is the component a
 VM escape attacks. As root, such an escape owns the host; as `hyve` it only
 reaches HYVE's own files. In addition:

@@ -13,6 +13,10 @@ Description see [README](README.md)
 
 ✅ QEMU seccomp sandbox enabled (`HYVE_QEMU_SANDBOX=off` to disable)
 
+✅ Members of the group `hyve` can use the hyve CLI without sudo (`HYVE_SOCKET_GROUP`)
+
+✅ hyve console receives the VNC connection from hyved as a file descriptor; the CLI needs no access to `/run/hyve/console`
+
 ✅ systemd hardening for hyved.service (`systemd-analyze security`: 9.4 → 3.8)
 
 

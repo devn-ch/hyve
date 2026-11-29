@@ -407,7 +407,7 @@ func main() {
 func connect() net.Conn {
 	conn, err := net.Dial("unix", socketPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "hyve: connect to hyved: %v\n", err)
+		fmt.Fprintf(os.Stderr, "hyve: %s\n", connectError(err))
 		os.Exit(1)
 	}
 

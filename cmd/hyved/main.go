@@ -749,6 +749,27 @@ func (m *VMManager) LoadDefinition(name string) (vm.Definition, error) {
 	return m.store.Load(name)
 }
 
+// ConsoleSocket returns the console socket of a running VM.
+func (m *VMManager) ConsoleSocket(name string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	entry, ok := m.vms[name]
+	if !ok {
+		return "", fmt.Errorf("VM %q is not running", name)
+	}
+
+	if entry.info.State != vm.StateRunning {
+		return "", fmt.Errorf("VM %q is not running (%s)", name, entry.info.State)
+	}
+
+	if entry.consoleSocket == "" {
+		return "", fmt.Errorf("VM %q has no console socket", name)
+	}
+
+	return entry.consoleSocket, nil
+}
+
 func (m *VMManager) Create(def vm.Definition) error {
 	return m.store.Create(def)
 }
@@ -790,7 +811,7 @@ func main() {
 		os.Remove(socketPath)
 	}()
 
-	if err := os.Chmod(socketPath, 0660); err != nil {
+	if err := shareSocketWithGroup(socketPath); err != nil {
 		log.Fatal(err)
 	}
 
@@ -1030,41 +1051,11 @@ func handleConnection(
 		})
 
 	case "console":
-		manager.mu.Lock()
-		entry, ok := manager.vms[request.Config.Name]
-
-		if !ok {
-			manager.mu.Unlock()
-
+		consoleSocket, err := manager.ConsoleSocket(request.Config.Name)
+		if err != nil {
 			_ = json.NewEncoder(conn).Encode(Response{
 				OK:    false,
-				Error: fmt.Sprintf("VM %q is not running", request.Config.Name),
-			})
-			return
-		}
-
-		if entry.info.State != vm.StateRunning {
-			state := entry.info.State
-			manager.mu.Unlock()
-
-			_ = json.NewEncoder(conn).Encode(Response{
-				OK: false,
-				Error: fmt.Sprintf(
-					"VM %q is not running (%s)",
-					request.Config.Name,
-					state,
-				),
-			})
-			return
-		}
-
-		consoleSocket := entry.consoleSocket
-		manager.mu.Unlock()
-
-		if consoleSocket == "" {
-			_ = json.NewEncoder(conn).Encode(Response{
-				OK:    false,
-				Error: fmt.Sprintf("VM %q has no console socket", request.Config.Name),
+				Error: err.Error(),
 			})
 			return
 		}
@@ -1073,6 +1064,19 @@ func handleConnection(
 			OK:            true,
 			ConsoleSocket: consoleSocket,
 		})
+
+	case "console-connect":
+		consoleSocket, err := manager.ConsoleSocket(request.Config.Name)
+		if err == nil {
+			err = sendConsoleConnection(conn, consoleSocket)
+		}
+
+		if err != nil {
+			_ = json.NewEncoder(conn).Encode(Response{
+				OK:    false,
+				Error: err.Error(),
+			})
+		}
 
 	case "info":
 		def, err := manager.LoadDefinition(request.Config.Name)

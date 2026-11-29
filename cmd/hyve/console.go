@@ -115,12 +115,12 @@ func hasGraphicalDisplay() bool {
 	return os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != ""
 }
 
-func proxyVNC(tcpConn net.Conn, consoleSocket string) {
+func proxyVNC(tcpConn net.Conn, name string) {
 	defer tcpConn.Close()
 
-	unixConn, err := net.Dial("unix", consoleSocket)
+	unixConn, err := dialConsole(name)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "hyve: connect to console socket: %v\n", err)
+		fmt.Fprintf(os.Stderr, "hyve: connect to console: %v\n", err)
 		return
 	}
 	defer unixConn.Close()
@@ -145,7 +145,8 @@ func proxyVNC(tcpConn net.Conn, consoleSocket string) {
 	<-done
 }
 
-func requestConsoleSocket(name string) string {
+// checkConsole fails early if the VM is not running or has no console.
+func checkConsole(name string) {
 	conn := connect()
 	defer conn.Close()
 
@@ -168,23 +169,6 @@ func requestConsoleSocket(name string) string {
 		fmt.Fprintf(os.Stderr, "hyve: %s\n", response.Error)
 		os.Exit(1)
 	}
-
-	if response.ConsoleSocket == "" {
-		fmt.Fprintln(os.Stderr, "hyve: daemon returned no console socket")
-		os.Exit(1)
-	}
-
-	if _, err := os.Stat(response.ConsoleSocket); err != nil {
-		fmt.Fprintf(
-			os.Stderr,
-			"hyve: console socket %q is not available: %v\n",
-			response.ConsoleSocket,
-			err,
-		)
-		os.Exit(1)
-	}
-
-	return response.ConsoleSocket
 }
 
 func console() {
@@ -198,7 +182,7 @@ func console() {
 	withViewer := opts.useViewer(hasGraphicalDisplay())
 	listen := opts.listenAddr(withViewer)
 
-	consoleSocket := requestConsoleSocket(opts.name)
+	checkConsole(opts.name)
 
 	listener, err := net.Listen("tcp", listen)
 	if err != nil {
@@ -224,7 +208,7 @@ func console() {
 
 			go func() {
 				defer wg.Done()
-				proxyVNC(tcpConn, consoleSocket)
+				proxyVNC(tcpConn, opts.name)
 			}()
 		}
 	}()
