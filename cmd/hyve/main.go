@@ -3,13 +3,10 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
-	"sync"
 	"text/tabwriter"
 	"time"
 
@@ -532,147 +529,6 @@ func destroy() {
 	fmt.Printf("VM %q destroyed\n", name)
 }
 
-func proxyVNC(tcpConn net.Conn, consoleSocket string) {
-	defer tcpConn.Close()
-
-	unixConn, err := net.Dial("unix", consoleSocket)
-	if err != nil {
-		return
-	}
-	defer unixConn.Close()
-
-	done := make(chan struct{}, 2)
-
-	go func() {
-		_, _ = io.Copy(unixConn, tcpConn)
-		done <- struct{}{}
-	}()
-
-	go func() {
-		_, _ = io.Copy(tcpConn, unixConn)
-		done <- struct{}{}
-	}()
-
-	<-done
-
-	_ = tcpConn.Close()
-	_ = unixConn.Close()
-
-	<-done
-}
-
-func console() {
-	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: hyve console <name>")
-		os.Exit(1)
-	}
-
-	name := os.Args[2]
-
-	conn := connect()
-	defer conn.Close()
-
-	request := Request{
-		Command: "console",
-		Config: qemu.Config{
-			Name: name,
-		},
-	}
-
-	if err := json.NewEncoder(conn).Encode(request); err != nil {
-		fmt.Fprintf(os.Stderr, "hyve: send request: %v\n", err)
-		os.Exit(1)
-	}
-
-	var response Response
-
-	if err := json.NewDecoder(conn).Decode(&response); err != nil {
-		fmt.Fprintf(os.Stderr, "hyve: read response: %v\n", err)
-		os.Exit(1)
-	}
-
-	if !response.OK {
-		fmt.Fprintf(os.Stderr, "hyve: %s\n", response.Error)
-		os.Exit(1)
-	}
-
-	if response.ConsoleSocket == "" {
-		fmt.Fprintln(os.Stderr, "hyve: daemon returned no console socket")
-		os.Exit(1)
-	}
-
-	if _, err := os.Stat(response.ConsoleSocket); err != nil {
-		fmt.Fprintf(
-			os.Stderr,
-			"hyve: console socket %q is not available: %v\n",
-			response.ConsoleSocket,
-			err,
-		)
-		os.Exit(1)
-	}
-
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "hyve: create local VNC listener: %v\n", err)
-		os.Exit(1)
-	}
-	defer listener.Close()
-
-	port := listener.Addr().(*net.TCPAddr).Port
-
-	fmt.Printf(
-		"Connecting to VM %q on local VNC port %d...\n",
-		name,
-		port,
-	)
-
-	viewer := exec.Command(
-		"remote-viewer",
-		fmt.Sprintf("vnc://127.0.0.1:%d", port),
-	)
-
-	if err := viewer.Start(); err != nil {
-		fmt.Fprintf(os.Stderr, "hyve: start remote-viewer: %v\n", err)
-		os.Exit(1)
-	}
-
-	var wg sync.WaitGroup
-
-	acceptDone := make(chan struct{})
-
-	wg.Add(1)
-
-	go func() {
-		defer wg.Done()
-		defer close(acceptDone)
-
-		for {
-			tcpConn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-
-			wg.Add(1)
-
-			go func() {
-				defer wg.Done()
-				proxyVNC(tcpConn, response.ConsoleSocket)
-			}()
-		}
-	}()
-
-	// Wait until VNC viewer exits
-	_ = viewer.Wait()
-
-	// Stop accepting new VNC connections.
-	_ = listener.Close()
-
-	// Wait until the accept loop and all active proxies have finished.
-	wg.Wait()
-
-	fmt.Printf("Console for VM %q closed\n", name)
-}
-
 func printVMInfo(info *VMInfo) {
 	fmt.Printf("VM:       %s\n", info.Name)
 	fmt.Printf("State:    %s\n", info.State)
@@ -828,7 +684,7 @@ func usage() {
 	fmt.Println("  hyve list")
 	fmt.Println("  hyve stop <name>")
 	fmt.Println("  hyve destroy <name>")
-	fmt.Println("  hyve console <name>")
+	fmt.Println("  hyve console <name> [options]")
 	fmt.Println("  hyve dashboard [options]")
 	fmt.Println()
 	fmt.Println("create options:")
@@ -838,6 +694,12 @@ func usage() {
 	fmt.Println("  --network <mode>      nat, bridge, tap, or none")
 	fmt.Println("  --interface <name>    Bridge or TAP interface")
 	fmt.Println("  --mac <address>       MAC address")
+	fmt.Println()
+	fmt.Println("console options:")
+	fmt.Println("  --listen <addr>       VNC proxy address (default 127.0.0.1:0,")
+	fmt.Println("                        with --no-viewer 127.0.0.1:5900)")
+	fmt.Println("  --no-viewer           Only serve VNC; connect a viewer yourself,")
+	fmt.Println("                        e.g. from the host of a dev container")
 	fmt.Println()
 	fmt.Println("dashboard options:")
 	fmt.Println("  --interval <dur>      Refresh interval, e.g. 2s (default 2s)")

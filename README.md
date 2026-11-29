@@ -271,6 +271,26 @@ sudo HYVE_QEMU_DISPLAY=spice-app ./bin/hyved
 `spice-app` requires the QEMU GUI/SPICE packages (e.g. `qemu-system-gui` on
 Debian/Ubuntu, `qemu-ui-spice-app` on Fedora).
 
+### Console from a dev container
+
+Inside the dev container there is no graphical display (and `sudo` drops
+`DISPLAY` anyway), so `remote-viewer` cannot open a window there. Run only the
+VNC proxy in the container and the viewer on the host:
+
+```sh
+# in the container
+sudo ./bin/hyve console test --no-viewer
+```
+
+```sh
+# on the host (VS Code forwards port 5900 from the dev container)
+remote-viewer vnc://localhost:5900
+```
+
+Several viewers can connect at the same time. Use `--listen <addr>` to pick
+another address/port, e.g. `--listen 0.0.0.0:5900` when publishing the port
+with `docker run -p 5900:5900` instead of VS Code port forwarding.
+
 ```
 hyve console test
        │
