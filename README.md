@@ -1126,16 +1126,93 @@ shows information about the VM including network
 
 ## Privileges
 
-hyved does not need to run as root. The systemd unit
-(`deploy/host/etc/systemd/system/hyved.service`) runs it as the system user
-`hyve` with a single capability, `CAP_NET_ADMIN`:
+hyved does not run as root, and every VM runs as its own user. The systemd
+units in `deploy/host/etc/systemd/system/` split the work like this:
 
 | Who | Runs as | Capabilities | Why |
 |---|---|---|---|
 | `hyve-network.service` | root | all | sets up `br0` once at boot |
+| `hyve-launcher` | root | `CAP_SETUID`, `CAP_SETGID`, `CAP_KILL` | start QEMU as a VM user, signal it |
 | `hyved` | `hyve` (+ group `kvm`) | `CAP_NET_ADMIN` | create TAP interfaces and attach them to the bridge |
-| QEMU, `qemu-img`, `xorriso` | `hyve` | none | QEMU receives the open TAP descriptor (`-netdev tap,fd=3`) |
+| QEMU | its own UID per VM (+ group `kvm`) | none | runs the guest |
+| `qemu-img`, `xorriso` | `hyve` | none | create disks and cloud-init seeds |
 | `hyve` CLI | root or a member of group `hyve` | none | access to `/run/hyve/hyved.sock` |
+
+Why this matters: QEMU emulates devices for the guest and is the component a
+VM escape attacks. Such an attacker gets the UID of that one VM: no
+capabilities, no access to HYVE's files, the sockets or other VMs, and no
+way to signal or read other QEMU processes.
+
+How it works:
+
+* **No file access for QEMU.** hyved opens disks, ISOs and the TAP, creates
+  the QMP, QGA and serial sockets, and passes everything as file descriptors
+  (`-add-fd` + `/dev/fdset/N`, `-chardev socket,fd=N`, `-netdev tap,fd=N`).
+  QEMU cannot even open its own disk by path.
+* **VNC without a QEMU listener.** QEMU runs with `-vnc none`; hyved accepts
+  connections on `/run/hyve/console/<vm>.sock` and hands each one to QEMU
+  via QMP (`getfd` + `add_client`).
+* **hyve-launcher** is a small root helper with only the three capabilities
+  above. It accepts connections from the user `hyve` only, starts nothing
+  but `qemu-system-*`, and picks a free UID from
+  `HYVE_VM_UID_BASE` (default 2000000000) to `+HYVE_VM_UID_COUNT` (default
+  65536). A compromised hyved can therefore not become root. When hyved
+  disconnects, the launcher stops its VMs; when the launcher dies, the VMs
+  die with it.
+* hyved clears its ambient capabilities at startup, so `qemu-img` and
+  `xorriso` do not inherit `CAP_NET_ADMIN`. This needs a build without cgo
+  (`make build` sets `CGO_ENABLED=0`); a cgo build refuses to start with
+  ambient capabilities.
+* QEMU runs with its seccomp sandbox (`-sandbox on,...`), which blocks
+  privilege changes, process spawning and obsolete system calls. Disable it
+  with `HYVE_QEMU_SANDBOX=off` for QEMU builds without seccomp support.
+* `NoNewPrivileges=yes` and further hardening in the units:
+  `systemd-analyze security` rates hyved 3.8 and hyve-launcher 3.9 (the
+  previous root hyved: 9.4).
+
+Install:
+```sh
+sudo install -m 0644 deploy/host/etc/sysusers.d/hyve.conf /etc/sysusers.d/
+sudo systemd-sysusers
+sudo install -m 0755 bin/hyve bin/hyved bin/hyve-launcher /usr/local/bin/
+sudo install -m 0644 deploy/host/etc/systemd/system/hyve* /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now hyve-launcher.socket
+sudo systemctl restart hyved
+```
+
+On the first start systemd changes the owner of an existing `/var/lib/hyve`
+to `hyve`.
+
+Modes:
+
+* **systemd (production):** as above.
+* **`sudo ./bin/hyved` (development):** hyved runs as root and gives every
+  VM its own user itself; it logs a warning.
+* **hyved as `hyve` without hyve-launcher:** QEMU runs as `hyve`, without a
+  user per VM; hyved logs a warning.
+* `HYVE_QEMU_DISPLAY` other than `none` (a local window) needs the desktop
+  user's session, so VMs then run without their own user.
+
+Things to know:
+
+* Disk images (`--drive disk:IMAGE`), ISOs and cloud-init files outside
+  `/var/lib/hyve` must be readable by the user `hyve`. Paths that `hyve`
+  cannot read, such as block devices or other users' home directories, can
+  no longer be attached to a VM.
+* `/dev/net/tun` must be accessible (mode `0666` on common distributions);
+  the kernel checks `CAP_NET_ADMIN` when hyved creates a TAP.
+* `/dev/kvm` must be usable by the group `kvm` (the default with udev).
+* A custom `HYVE_STATE_DIR` must be added to the hyved unit with
+  `ReadWritePaths=`.
+* To run hyved manually without root, e.g. for testing (QEMU then runs as
+  `hyve` unless hyve-launcher runs):
+  ```sh
+  sudo install -d -o hyve -g hyve -m 0750 /run/hyve /var/lib/hyve
+  sudo setpriv --reuid hyve --regid hyve --init-groups \
+    --inh-caps -all,+net_admin --ambient-caps -all,+net_admin \
+    --bounding-set -all,+net_admin --no-new-privs ./bin/hyved
+  ```
 
 ### Use hyve without sudo
 

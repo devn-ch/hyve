@@ -5,3 +5,5 @@ package main
 func dropAmbientCapabilities() error {
 	return nil
 }
+
+func restrictUmask() {}

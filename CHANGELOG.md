@@ -17,7 +17,11 @@ Description see [README](README.md)
 
 ✅ hyve console receives the VNC connection from hyved as a file descriptor; the CLI needs no access to `/run/hyve/console`
 
-✅ systemd hardening for hyved.service (`systemd-analyze security`: 9.4 → 3.8)
+✅ Every VM runs as its own user: hyve-launcher (root with only CAP_SETUID, CAP_SETGID, CAP_KILL) starts QEMU with a free UID from `HYVE_VM_UID_BASE`
+
+✅ QEMU needs no file access: disks, ISOs, QMP/QGA/serial sockets and the TAP are passed as file descriptors, VNC clients via QMP `add_client`
+
+✅ systemd hardening (`systemd-analyze security`: hyved 9.4 → 3.8, hyve-launcher 3.9)
 
 
 ## Release v0.1

@@ -109,7 +109,7 @@ func TestNetworkArgs(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := networkArgs(tt.cfg)
+			got, err := networkArgs(tt.cfg, 3)
 			if err != nil {
 				t.Fatalf("networkArgs() error = %v", err)
 			}

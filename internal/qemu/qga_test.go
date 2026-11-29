@@ -107,7 +107,6 @@ func startQGATestVM(
 	})
 
 	return &QEMU{
-		cmd: cmd,
 		qga: socket,
 	}, qemuDone
 }

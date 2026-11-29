@@ -25,11 +25,9 @@ type NetworkConfig struct {
 	TAPFile *os.File `json:"-"`
 }
 
-// tapFD is the descriptor number QEMU sees for NetworkConfig.TAPFile: the
-// first entry of exec.Cmd.ExtraFiles becomes fd 3 in the child.
-const tapFD = 3
-
-func networkArgs(cfg NetworkConfig) ([]string, error) {
+// networkArgs returns the QEMU network options. tapFD is the descriptor
+// number under which QEMU receives cfg.TAPFile.
+func networkArgs(cfg NetworkConfig, tapFD int) ([]string, error) {
 	var netdev string
 
 	switch cfg.Mode {

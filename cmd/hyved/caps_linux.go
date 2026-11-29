@@ -125,3 +125,10 @@ func parseCapAmb(status io.Reader) (uint64, error) {
 
 	return 0, scanner.Err()
 }
+
+// restrictUmask keeps VM disks, definitions and sockets private to the
+// hyved user and group, also when hyved is started by hand. QEMU runs as
+// other users and gets its files as descriptors only.
+func restrictUmask() {
+	syscall.Umask(0o027)
+}

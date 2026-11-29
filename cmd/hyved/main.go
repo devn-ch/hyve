@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/devn-ch/hyve/internal/launcher"
 	"github.com/devn-ch/hyve/internal/network"
 	"github.com/devn-ch/hyve/internal/qemu"
 	"github.com/devn-ch/hyve/internal/stats"
@@ -108,6 +109,8 @@ type VMManager struct {
 	qgaDir     string
 	consoleDir string
 	collector  *stats.Collector
+	// launcher starts QEMU; nil means as the hyved user.
+	launcher launcher.Launcher
 }
 
 func NewVMManager(store *vm.Store) *VMManager {
@@ -119,6 +122,14 @@ func NewVMManager(store *vm.Store) *VMManager {
 		qgaDir:     qgaDir,
 		consoleDir: consoleDir,
 	}
+}
+
+func (m *VMManager) newQEMU() *qemu.QEMU {
+	if m.launcher == nil {
+		return qemu.New()
+	}
+
+	return qemu.NewWithLauncher(m.launcher)
 }
 
 func tapNameForVM(name string) string {
@@ -189,7 +200,7 @@ func (m *VMManager) Start(ctx context.Context, cfg qemu.Config) error {
 			CPUs:   cfg.CPUs,
 			Memory: cfg.Memory,
 		},
-		qemu:          qemu.New(),
+		qemu:          m.newQEMU(),
 		cdroms:        ejectableCDROMs(cfg.Drives),
 		qmpSocket:     qmpSocket,
 		qgaSocket:     qgaSocket,
@@ -296,7 +307,8 @@ func (m *VMManager) Start(ctx context.Context, cfg qemu.Config) error {
 	entry.info.State = vm.StateRunning
 	m.mu.Unlock()
 
-	log.Printf("VM %q is running", cfg.Name)
+	log.Printf("VM %q is running (pid %d, uid %d)",
+		cfg.Name, entry.qemu.PID(), entry.qemu.UID())
 
 	// QEMU überwachen und Ressourcen nach Prozessende freigeben.
 	go func() {
@@ -789,9 +801,11 @@ func main() {
 		log.Fatal(err)
 	}
 
+	restrictUmask()
+
 	if os.Geteuid() == 0 {
-		log.Printf("warning: hyved runs as root, so every QEMU process " +
-			"runs as root too; run it as the hyve user instead " +
+		log.Printf("warning: hyved runs as root; run it as the hyve user " +
+			"with hyve-launcher instead " +
 			"(see deploy/host/etc/systemd/system/hyved.service)")
 	}
 
@@ -825,6 +839,14 @@ func main() {
 
 	store := vm.NewStore(stateDir)
 	manager := NewVMManager(store)
+
+	qemuLauncher, err := selectLauncher()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	manager.launcher = qemuLauncher
+	log.Printf("QEMU launcher: %s", qemuLauncher.Describe())
 
 	signalChan := make(chan os.Signal, 1)
 	signal.Notify(signalChan, syscall.SIGINT, syscall.SIGTERM)

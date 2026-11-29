@@ -1,7 +1,8 @@
 [Unit]
 Description=HYVE Micro Hypervisor Daemon
 Requires=hyve-network.service
-After=hyve-network.service
+Wants=hyve-launcher.socket
+After=hyve-network.service hyve-launcher.socket
 ConditionPathExists=/dev/kvm
 
 [Service]
@@ -10,16 +11,17 @@ ExecStart=/usr/local/bin/hyved
 Restart=on-failure
 RestartSec=2
 
-# hyved and the QEMU processes it starts run as the unprivileged user hyve
-# (created by /etc/sysusers.d/hyve.conf), not as root. A guest that escapes
-# into QEMU therefore gets the rights of hyve, not root on the host.
+# hyved runs as the unprivileged user hyve (created by
+# /etc/sysusers.d/hyve.conf), not as root. QEMU is started by
+# hyve-launcher, every VM as its own user. Without hyve-launcher, hyved
+# starts QEMU itself as hyve and logs a warning.
 User=hyve
 Group=hyve
 SupplementaryGroups=kvm
 
 # hyved needs CAP_NET_ADMIN only, to create TAP interfaces and attach them
-# to the bridge. It clears the ambient set at startup, so QEMU, qemu-img and
-# the ISO tools start without any capabilities; QEMU receives the open TAP
+# to the bridge. It clears the ambient set at startup, so qemu-img and the
+# ISO tools start without any capabilities; QEMU receives the open TAP
 # descriptor instead.
 AmbientCapabilities=CAP_NET_ADMIN
 CapabilityBoundingSet=CAP_NET_ADMIN

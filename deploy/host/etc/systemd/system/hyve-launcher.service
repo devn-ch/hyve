@@ -1,0 +1,46 @@
+[Unit]
+Description=HYVE QEMU launcher (every VM as its own user)
+Requires=hyve-launcher.socket
+After=hyve-launcher.socket
+ConditionPathExists=/dev/kvm
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/hyve-launcher
+Restart=on-failure
+RestartSec=2
+
+# Runs as root, but keeps only what it needs to start QEMU with a free UID
+# from the VM range (CAP_SETUID, CAP_SETGID) and to signal it (CAP_KILL).
+# It starts nothing but qemu-system-*, for the hyved user only. QEMU itself
+# starts without capabilities and gets its disks, sockets and TAP as file
+# descriptors from hyved, so it needs no file access.
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_KILL
+NoNewPrivileges=yes
+
+# QEMU processes run in this service; stopping it stops all VMs.
+KillMode=control-group
+LimitNOFILE=65536
+UMask=0077
+
+# Hardening, inherited by QEMU.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+DevicePolicy=closed
+DeviceAllow=/dev/kvm rw
+
+[Install]
+WantedBy=multi-user.target

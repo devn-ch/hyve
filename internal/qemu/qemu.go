@@ -3,10 +3,12 @@ package qemu
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
-	"os/exec"
 	"strings"
 	"syscall"
+
+	"github.com/devn-ch/hyve/internal/launcher"
 )
 
 // DisplayEnv names the environment variable that selects the QEMU display
@@ -73,12 +75,20 @@ type Config struct {
 }
 
 type QEMU struct {
-	cmd *exec.Cmd
-	qga string
+	launcher launcher.Launcher
+	proc     launcher.Process
+	qga      string
+	vnc      *net.UnixListener
 }
 
+// New returns a QEMU that runs as the current user.
 func New() *QEMU {
-	return &QEMU{}
+	return NewWithLauncher(launcher.Local{})
+}
+
+// NewWithLauncher returns a QEMU started by l, e.g. as its own user.
+func NewWithLauncher(l launcher.Launcher) *QEMU {
+	return &QEMU{launcher: l}
 }
 
 // SandboxEnv names the environment variable that disables QEMU's seccomp
@@ -137,6 +147,13 @@ func kvmAvailable() bool {
 	return err == nil
 }
 
+// Start launches QEMU for cfg.
+//
+// QEMU does not open any path itself: hyved opens disks, ISOs and the TAP,
+// creates the QMP, QGA and serial console sockets and passes them all as
+// file descriptors. VNC clients are handed to QEMU through QMP. This lets
+// QEMU run as a user without any file access (one user per VM, see package
+// launcher), and those socket files belong to hyved.
 func (q *QEMU) Start(ctx context.Context, cfg Config) error {
 	if cfg.CPUs < 1 {
 		cfg.CPUs = 1
@@ -144,6 +161,30 @@ func (q *QEMU) Start(ctx context.Context, cfg Config) error {
 
 	if cfg.Memory == "" {
 		cfg.Memory = "512M"
+	}
+
+	files := &passedFiles{}
+	defer files.close()
+
+	var listeners []*net.UnixListener
+
+	// QEMU holds its own copies after the start; hyved's listener copies
+	// are closed again (the socket files stay).
+	defer func() {
+		for _, listener := range listeners {
+			_ = listener.Close()
+		}
+	}()
+
+	listen := func(path string) (int, error) {
+		listener, file, err := listenUnix(path)
+		if err != nil {
+			return 0, err
+		}
+
+		listeners = append(listeners, listener)
+
+		return files.add(file, true), nil
 	}
 
 	args := qemuBaseArgs()
@@ -162,24 +203,56 @@ func (q *QEMU) Start(ctx context.Context, cfg Config) error {
 	}
 
 	cdromIndex := 0
+	fdset := 0
+
+	// addFdset passes the image as an fdset and returns its path for QEMU.
+	// Disks get a read-write and a read-only descriptor, so QEMU can also
+	// reopen the image read-only.
+	addFdset := func(path string, flags ...int) (string, error) {
+		fdset++
+
+		for _, flag := range flags {
+			file, err := os.OpenFile(path, flag, 0)
+			if err != nil {
+				return "", fmt.Errorf("open drive: %w", err)
+			}
+
+			args = append(args,
+				"-add-fd",
+				fmt.Sprintf("fd=%d,set=%d", files.add(file, true), fdset),
+			)
+		}
+
+		return fmt.Sprintf("/dev/fdset/%d", fdset), nil
+	}
 
 	for _, drive := range cfg.Drives {
 		switch drive.Type {
 		case DriveTypeDisk:
+			image, err := addFdset(drive.Path, os.O_RDWR, os.O_RDONLY)
+			if err != nil {
+				return err
+			}
+
 			args = append(args,
 				"-drive",
 				fmt.Sprintf(
 					"file=%s,format=qcow2,if=virtio",
-					drive.Path,
+					image,
 				),
 			)
 
 		case DriveTypeCDROM:
+			image, err := addFdset(drive.Path, os.O_RDONLY)
+			if err != nil {
+				return err
+			}
+
 			args = append(args,
 				"-drive",
 				fmt.Sprintf(
 					"file=%s,media=cdrom,readonly=on,id=%s",
-					drive.Path,
+					image,
 					CDROMDeviceID(cdromIndex),
 				),
 			)
@@ -192,14 +265,23 @@ func (q *QEMU) Start(ctx context.Context, cfg Config) error {
 	}
 
 	if cfg.QMPSocket != "" {
+		fd, err := listen(cfg.QMPSocket)
+		if err != nil {
+			return fmt.Errorf("create QMP socket: %w", err)
+		}
+
 		args = append(args,
-			"-qmp",
-			fmt.Sprintf("unix:%s,server=on,wait=off", cfg.QMPSocket),
+			"-chardev",
+			fmt.Sprintf("socket,id=qmp0,fd=%d,server=on,wait=off", fd),
+			"-mon",
+			"chardev=qmp0,mode=control",
 			// The balloon device reports guest memory statistics via QMP.
 			"-device",
 			"virtio-balloon-pci,id=balloon0",
 		)
 	}
+
+	var vnc *net.UnixListener
 
 	switch cfg.ConsoleType {
 	case ConsoleVNC:
@@ -207,19 +289,35 @@ func (q *QEMU) Start(ctx context.Context, cfg Config) error {
 			return fmt.Errorf("VNC console requires a console socket")
 		}
 
-		args = append(args,
-			"-vnc",
-			"unix:"+cfg.ConsoleSocket,
-		)
+		if cfg.QMPSocket == "" {
+			return fmt.Errorf("VNC console requires a QMP socket")
+		}
+
+		// VNC without a listener of its own: hyved accepts connections
+		// on the console socket and hands them to QEMU via QMP.
+		listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: cfg.ConsoleSocket, Net: "unix"})
+		if err != nil {
+			return fmt.Errorf("create console socket: %w", err)
+		}
+
+		vnc = listener
+		args = append(args, "-vnc", "none")
 
 	case ConsoleSerial:
 		if cfg.ConsoleSocket == "" {
 			return fmt.Errorf("serial console requires a console socket")
 		}
 
+		fd, err := listen(cfg.ConsoleSocket)
+		if err != nil {
+			return fmt.Errorf("create console socket: %w", err)
+		}
+
 		args = append(args,
+			"-chardev",
+			fmt.Sprintf("socket,id=serial0,fd=%d,server=on,wait=off", fd),
 			"-serial",
-			"unix:"+cfg.ConsoleSocket+",server=on,wait=off",
+			"chardev:serial0",
 		)
 
 	case "":
@@ -229,14 +327,23 @@ func (q *QEMU) Start(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("unsupported console type %q", cfg.ConsoleType)
 	}
 
+	closeVNC := func() {
+		if vnc != nil {
+			_ = vnc.Close()
+		}
+	}
+
 	q.qga = cfg.QGASocket
 	if cfg.QGASocket != "" {
+		fd, err := listen(cfg.QGASocket)
+		if err != nil {
+			closeVNC()
+			return fmt.Errorf("create QGA socket: %w", err)
+		}
+
 		args = append(args,
 			"-chardev",
-			fmt.Sprintf(
-				"socket,id=qga0,path=%s,server=on,wait=off",
-				cfg.QGASocket,
-			),
+			fmt.Sprintf("socket,id=qga0,fd=%d,server=on,wait=off", fd),
 			"-device",
 			"virtio-serial",
 			"-device",
@@ -244,41 +351,58 @@ func (q *QEMU) Start(ctx context.Context, cfg Config) error {
 		)
 	}
 
-	network, err := networkArgs(cfg.Network)
+	tapFD := 0
+	if cfg.Network.Mode == NetworkTAP && cfg.Network.TAPFile != nil {
+		// The caller owns the TAP descriptor.
+		tapFD = files.add(cfg.Network.TAPFile, false)
+	}
+
+	network, err := networkArgs(cfg.Network, tapFD)
 	if err != nil {
+		closeVNC()
 		return err
 	}
 
 	args = append(args, network...)
 
-	q.cmd = exec.CommandContext(
-		ctx,
-		"qemu-system-x86_64",
-		args...,
-	)
-
-	q.cmd.Stdout = os.Stdout
-	q.cmd.Stderr = os.Stderr
-
-	if cfg.Network.Mode == NetworkTAP && cfg.Network.TAPFile != nil {
-		// Becomes fd 3 (tapFD) in QEMU.
-		q.cmd.ExtraFiles = []*os.File{cfg.Network.TAPFile}
-	}
-
-	if err := q.cmd.Start(); err != nil {
+	proc, err := q.launcher.Start(launcher.Spec{
+		Path:       "qemu-system-x86_64",
+		Args:       args,
+		Stdout:     os.Stdout,
+		Stderr:     os.Stderr,
+		ExtraFiles: files.files,
+	})
+	if err != nil {
+		closeVNC()
 		return fmt.Errorf("start qemu: %w", err)
 	}
+
+	q.proc = proc
+	q.vnc = vnc
+
+	if vnc != nil {
+		go serveVNC(vnc, cfg.QMPSocket)
+	}
+
+	// Like exec.CommandContext: stop QEMU when ctx is cancelled.
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = proc.Signal(syscall.SIGKILL)
+		case <-proc.Done():
+		}
+	}()
 
 	return nil
 }
 
 func (q *QEMU) Stop() error {
-	if q.cmd == nil || q.cmd.Process == nil {
+	if q.proc == nil {
 		return nil
 	}
 
 	// Graceful process termination.
-	if err := q.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+	if err := q.proc.Signal(syscall.SIGTERM); err != nil {
 		return fmt.Errorf("stop qemu: %w", err)
 	}
 
@@ -287,11 +411,11 @@ func (q *QEMU) Stop() error {
 
 // Kill terminates the QEMU process immediately with SIGKILL.
 func (q *QEMU) Kill() error {
-	if q.cmd == nil || q.cmd.Process == nil {
+	if q.proc == nil {
 		return nil
 	}
 
-	if err := q.cmd.Process.Kill(); err != nil {
+	if err := q.proc.Signal(syscall.SIGKILL); err != nil {
 		return fmt.Errorf("kill qemu: %w", err)
 	}
 
@@ -300,17 +424,32 @@ func (q *QEMU) Kill() error {
 
 // PID returns the process ID of the running QEMU process, or 0.
 func (q *QEMU) PID() int {
-	if q.cmd == nil || q.cmd.Process == nil {
+	if q.proc == nil {
 		return 0
 	}
 
-	return q.cmd.Process.Pid
+	return q.proc.PID()
+}
+
+// UID returns the user the QEMU process runs as, or -1.
+func (q *QEMU) UID() int {
+	if q.proc == nil {
+		return -1
+	}
+
+	return q.proc.UID()
 }
 
 func (q *QEMU) Wait() error {
-	if q.cmd == nil {
+	if q.proc == nil {
 		return fmt.Errorf("qemu is not running")
 	}
 
-	return q.cmd.Wait()
+	err := q.proc.Wait()
+
+	if q.vnc != nil {
+		_ = q.vnc.Close()
+	}
+
+	return err
 }
