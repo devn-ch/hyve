@@ -85,6 +85,20 @@ func TestNetworkArgs(t *testing.T) {
 			},
 		},
 		{
+			name: "tap with descriptor",
+			cfg: NetworkConfig{
+				Mode:      NetworkTAP,
+				Interface: "tap0",
+				TAPFile:   os.Stdin,
+			},
+			want: []string{
+				"-netdev",
+				"tap,id=net0,fd=3",
+				"-device",
+				"virtio-net-pci,netdev=net0",
+			},
+		},
+		{
 			name: "none",
 			cfg: NetworkConfig{
 				Mode: NetworkNone,

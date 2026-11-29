@@ -81,13 +81,43 @@ func New() *QEMU {
 	return &QEMU{}
 }
 
+// SandboxEnv names the environment variable that disables QEMU's seccomp
+// sandbox when set to "off", e.g. for QEMU builds without seccomp support.
+const SandboxEnv = "HYVE_QEMU_SANDBOX"
+
+// sandboxArgs returns the -sandbox option. QEMU's seccomp filter blocks
+// obsolete system calls, privilege changes (setuid etc.), process spawning
+// and resource control, which limits what an attacker can do after a
+// guest escape into the QEMU process. Spawning stays allowed for local
+// display backends such as spice-app, which start a viewer process.
+func sandboxArgs(display string) []string {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv(SandboxEnv)), "off") {
+		return nil
+	}
+
+	spawn := "deny"
+	if display != "none" {
+		spawn = "allow"
+	}
+
+	return []string{
+		"-sandbox",
+		"on,obsolete=deny,elevateprivileges=deny,spawn=" + spawn +
+			",resourcecontrol=deny",
+	}
+}
+
 func qemuBaseArgs() []string {
+	display := qemuDisplay()
+
 	args := []string{
-		"-display", qemuDisplay(),
+		"-display", display,
 		"-monitor", "none",
 		"-device", "virtio-vga",
 		"-cpu", "host",
 	}
+
+	args = append(args, sandboxArgs(display)...)
 
 	if kvmAvailable() {
 		args = append([]string{
@@ -229,6 +259,11 @@ func (q *QEMU) Start(ctx context.Context, cfg Config) error {
 
 	q.cmd.Stdout = os.Stdout
 	q.cmd.Stderr = os.Stderr
+
+	if cfg.Network.Mode == NetworkTAP && cfg.Network.TAPFile != nil {
+		// Becomes fd 3 (tapFD) in QEMU.
+		q.cmd.ExtraFiles = []*os.File{cfg.Network.TAPFile}
+	}
 
 	if err := q.cmd.Start(); err != nil {
 		return fmt.Errorf("start qemu: %w", err)

@@ -271,6 +271,10 @@ func (m *VMManager) Start(ctx context.Context, cfg qemu.Config) error {
 		qemuConfig.Network.Interface = hostNetwork.Interface()
 	}
 
+	// QEMU inherits the TAP descriptor hyved opened, so it needs no
+	// network privileges itself.
+	qemuConfig.Network.TAPFile = hostNetwork.TAPFile()
+
 	if err := entry.qemu.Start(ctx, qemuConfig); err != nil {
 		if closeErr := hostNetwork.Close(); closeErr != nil {
 			log.Printf("cleanup network for VM %q after start failure: %v",
@@ -281,6 +285,11 @@ func (m *VMManager) Start(ctx context.Context, cfg qemu.Config) error {
 		removeEntry()
 
 		return fmt.Errorf("start QEMU for VM %q: %w", cfg.Name, err)
+	}
+
+	// QEMU holds its own copy of the TAP descriptor now.
+	if err := hostNetwork.ReleaseTAPFile(); err != nil {
+		log.Printf("release TAP descriptor for VM %q: %v", cfg.Name, err)
 	}
 
 	m.mu.Lock()
@@ -753,6 +762,18 @@ func stateDirFromEnv() string {
 }
 
 func main() {
+	// Before any child process is started: QEMU, qemu-img and the ISO
+	// tools must not inherit hyved's CAP_NET_ADMIN.
+	if err := dropAmbientCapabilities(); err != nil {
+		log.Fatal(err)
+	}
+
+	if os.Geteuid() == 0 {
+		log.Printf("warning: hyved runs as root, so every QEMU process " +
+			"runs as root too; run it as the hyve user instead " +
+			"(see deploy/host/etc/systemd/system/hyved.service)")
+	}
+
 	if err := os.MkdirAll(filepath.Dir(socketPath), 0755); err != nil {
 		log.Fatal(err)
 	}

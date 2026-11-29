@@ -10,13 +10,50 @@ ExecStart=/usr/local/bin/hyved
 Restart=on-failure
 RestartSec=2
 
-RuntimeDirectory=hyve
-RuntimeDirectoryMode=0755
+# hyved and the QEMU processes it starts run as the unprivileged user hyve
+# (created by /etc/sysusers.d/hyve.conf), not as root. A guest that escapes
+# into QEMU therefore gets the rights of hyve, not root on the host.
+User=hyve
+Group=hyve
+SupplementaryGroups=kvm
 
+# hyved needs CAP_NET_ADMIN only, to create TAP interfaces and attach them
+# to the bridge. It clears the ambient set at startup, so QEMU, qemu-img and
+# the ISO tools start without any capabilities; QEMU receives the open TAP
+# descriptor instead.
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+
+# /run/hyve (sockets) and /var/lib/hyve (VM disks) belong to hyve. Members
+# of the group hyve, and root, can use the hyved socket.
+RuntimeDirectory=hyve
+RuntimeDirectoryMode=0750
 StateDirectory=hyve
-StateDirectoryMode=0755
+StateDirectoryMode=0750
+UMask=0027
 
 LimitNOFILE=65536
+
+# Hardening. Disk and ISO paths outside /var/lib/hyve must be readable by
+# hyve; with a custom HYVE_STATE_DIR add it via ReadWritePaths=.
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+DevicePolicy=closed
+DeviceAllow=/dev/kvm rw
+DeviceAllow=/dev/net/tun rw
 
 [Install]
 WantedBy=multi-user.target

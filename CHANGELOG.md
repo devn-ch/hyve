@@ -3,6 +3,19 @@
 Description see [README](README.md)
 
 
+## Unreleased
+
+✅ hyved runs as the unprivileged user `hyve` with only `CAP_NET_ADMIN` (systemd unit, `/etc/sysusers.d/hyve.conf`)
+
+✅ QEMU, qemu-img and xorriso start without capabilities: hyved clears its ambient capabilities at startup
+
+✅ QEMU receives the TAP as an open descriptor (`-netdev tap,fd=3`) instead of opening it by name
+
+✅ QEMU seccomp sandbox enabled (`HYVE_QEMU_SANDBOX=off` to disable)
+
+✅ systemd hardening for hyved.service (`systemd-analyze security`: 9.4 → 3.8)
+
+
 ## Release v0.1
 
 ✅ TestNetworkArgs

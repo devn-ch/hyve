@@ -573,7 +573,10 @@ make build
 
 ## Get Started
 
-hyve need additional rights, so use `sudo` or the dev container (root)
+hyve need additional rights, so use `sudo` or the dev container (root).
+Started this way, hyved and every QEMU process run as root and hyved logs a
+warning. For production, run hyved as the unprivileged `hyve` user, see
+[Privileges](#privileges).
 
 1. Start the HYVE daemon (hyved)
 ```sh
@@ -1120,6 +1123,63 @@ shows information about the VM including network
 ```
 
 </details>
+
+## Privileges
+
+hyved does not need to run as root. The systemd unit
+(`deploy/host/etc/systemd/system/hyved.service`) runs it as the system user
+`hyve` with a single capability, `CAP_NET_ADMIN`:
+
+| Who | Runs as | Capabilities | Why |
+|---|---|---|---|
+| `hyve-network.service` | root | all | sets up `br0` once at boot |
+| `hyved` | `hyve` (+ group `kvm`) | `CAP_NET_ADMIN` | create TAP interfaces and attach them to the bridge |
+| QEMU, `qemu-img`, `xorriso` | `hyve` | none | QEMU receives the open TAP descriptor (`-netdev tap,fd=3`) |
+| `hyve` CLI | root or a member of group `hyve` | none | access to `/run/hyve/hyved.sock` |
+
+Why this matters: QEMU emulates devices for the guest and is the component a
+VM escape attacks. As root, such an escape owns the host; as `hyve` it only
+reaches HYVE's own files. In addition:
+
+* hyved clears its ambient capabilities at startup, so child processes do
+  not inherit `CAP_NET_ADMIN`. This needs a build without cgo
+  (`make build` sets `CGO_ENABLED=0`); a cgo build refuses to start with
+  ambient capabilities.
+* QEMU runs with its seccomp sandbox (`-sandbox on,...`), which blocks
+  privilege changes, process spawning and obsolete system calls. Disable it
+  with `HYVE_QEMU_SANDBOX=off` for QEMU builds without seccomp support.
+* `NoNewPrivileges=yes` and the other hardening options in the unit lower
+  `systemd-analyze security hyved.service` from 9.4 to 3.8.
+
+Install:
+```sh
+sudo install -m 0644 deploy/host/etc/sysusers.d/hyve.conf /etc/sysusers.d/
+sudo systemd-sysusers
+sudo install -m 0755 bin/hyve bin/hyved /usr/local/bin/
+sudo install -m 0644 deploy/host/etc/systemd/system/*.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl restart hyved
+```
+
+On the first start systemd changes the owner of an existing `/var/lib/hyve`
+to `hyve`.
+
+Things to know:
+
+* Disk images (`--drive disk:IMAGE`), ISOs and cloud-init files outside
+  `/var/lib/hyve` must be readable by the user `hyve`. Paths that `hyve`
+  cannot read, such as block devices or other users' home directories, can
+  no longer be attached to a VM.
+* `/dev/net/tun` must be accessible (mode `0666` on common distributions);
+  the kernel checks `CAP_NET_ADMIN` when hyved creates a TAP.
+* A custom `HYVE_STATE_DIR` must be added to the unit with `ReadWritePaths=`.
+* To run hyved manually without root, e.g. for testing:
+  ```sh
+  sudo install -d -o hyve -g hyve -m 0750 /run/hyve /var/lib/hyve
+  sudo setpriv --reuid hyve --regid hyve --init-groups \
+    --inh-caps -all,+net_admin --ambient-caps -all,+net_admin \
+    --bounding-set -all,+net_admin --no-new-privs ./bin/hyved
+  ```
 
 ## Releases
 

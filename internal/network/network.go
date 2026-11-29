@@ -1,6 +1,9 @@
 package network
 
-import "fmt"
+import (
+	"fmt"
+	"os"
+)
 
 type Mode string
 
@@ -19,11 +22,10 @@ type Config struct {
 }
 
 type Network struct {
-	mode          Mode
-	bridge        *Bridge
-	tap           *TAP
-	interfaceName string
-	bridgeOwned   bool
+	mode        Mode
+	bridge      *Bridge
+	tap         *TAP
+	bridgeOwned bool
 }
 
 func CreateNetwork(config Config) (*Network, error) {
@@ -49,9 +51,16 @@ func createTAPNetwork(config Config) (*Network, error) {
 		return nil, fmt.Errorf("TAP networking requires an interface")
 	}
 
+	// Open the TAP here so QEMU receives a descriptor and does not need
+	// CAP_NET_ADMIN to attach to the interface by name.
+	tap, err := OpenTAP(config.Interface)
+	if err != nil {
+		return nil, fmt.Errorf("open TAP %q: %w", config.Interface, err)
+	}
+
 	return &Network{
-		mode:          ModeTAP,
-		interfaceName: config.Interface,
+		mode: ModeTAP,
+		tap:  tap,
 	}, nil
 }
 
@@ -108,15 +117,31 @@ func (n *Network) Interface() string {
 		return n.tap.name
 	}
 
-	if n.interfaceName != "" {
-		return n.interfaceName
-	}
-
 	if n.bridge != nil {
 		return n.bridge.name
 	}
 
 	return ""
+}
+
+// TAPFile returns the open TAP descriptor to pass to QEMU, or nil when the
+// network has no TAP (NAT, none, bridge without TAP) or it was released.
+func (n *Network) TAPFile() *os.File {
+	if n == nil {
+		return nil
+	}
+
+	return n.tap.File()
+}
+
+// ReleaseTAPFile closes HYVE's copy of the TAP descriptor once QEMU has
+// inherited it. The interface stays until Close.
+func (n *Network) ReleaseTAPFile() error {
+	if n == nil {
+		return nil
+	}
+
+	return n.tap.ReleaseFile()
 }
 
 func (n *Network) Close() error {

@@ -1,6 +1,9 @@
 package qemu
 
-import "fmt"
+import (
+	"fmt"
+	"os"
+)
 
 type NetworkMode string
 
@@ -15,7 +18,16 @@ type NetworkConfig struct {
 	Mode      NetworkMode
 	Interface string
 	MAC       string
+
+	// TAPFile is an open descriptor attached to the TAP interface. When
+	// set in tap mode, QEMU inherits it instead of opening the TAP by
+	// name, so QEMU needs no CAP_NET_ADMIN. It is never persisted.
+	TAPFile *os.File `json:"-"`
 }
+
+// tapFD is the descriptor number QEMU sees for NetworkConfig.TAPFile: the
+// first entry of exec.Cmd.ExtraFiles becomes fd 3 in the child.
+const tapFD = 3
 
 func networkArgs(cfg NetworkConfig) ([]string, error) {
 	var netdev string
@@ -31,10 +43,14 @@ func networkArgs(cfg NetworkConfig) ([]string, error) {
 			)
 		}
 
-		netdev = fmt.Sprintf(
-			"tap,id=net0,ifname=%s,script=no,downscript=no",
-			cfg.Interface,
-		)
+		if cfg.TAPFile != nil {
+			netdev = fmt.Sprintf("tap,id=net0,fd=%d", tapFD)
+		} else {
+			netdev = fmt.Sprintf(
+				"tap,id=net0,ifname=%s,script=no,downscript=no",
+				cfg.Interface,
+			)
+		}
 
 	case NetworkBridge:
 		if cfg.Interface == "" {
