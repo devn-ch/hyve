@@ -22,6 +22,10 @@ type Drive struct {
 	Path     string    `json:"path"`
 	Size     string    `json:"size,omitempty"`
 	ReadOnly bool      `json:"readonly,omitempty"`
+	// Image is the disk image a disk was created from (e.g. a cloud image).
+	Image string `json:"image,omitempty"`
+	// Seed marks the cloud-init NoCloud seed ISO created by hyve.
+	Seed bool `json:"seed,omitempty"`
 }
 
 type Definition struct {
@@ -30,6 +34,21 @@ type Definition struct {
 	Memory  string        `json:"memory"`
 	Drives  []Drive       `json:"drives"`
 	Network NetworkConfig `json:"network,omitempty"`
+	// UserData is cloud-init user-data. It is written to the seed ISO
+	// on create and not stored in vm.json.
+	UserData string `json:"-"`
+}
+
+// BootFromCDROM reports whether the VM has a CD-ROM to boot from, e.g. an
+// installer ISO. The cloud-init seed ISO is not bootable and is ignored.
+func (d Definition) BootFromCDROM() bool {
+	for _, drive := range d.Drives {
+		if drive.Type == DriveTypeCDROM && !drive.Seed {
+			return true
+		}
+	}
+
+	return false
 }
 
 type Store struct {
@@ -76,6 +95,16 @@ func (s *Store) Create(def Definition) error {
 		return err
 	}
 
+	if def.UserData != "" {
+		seed, err := createSeed(vmDir, def.Name, def.UserData)
+		if err != nil {
+			_ = os.RemoveAll(vmDir)
+			return err
+		}
+
+		def.Drives = append(def.Drives, seed)
+	}
+
 	data, err := json.MarshalIndent(def, "", "  ")
 	if err != nil {
 		_ = os.RemoveAll(vmDir)
@@ -102,8 +131,8 @@ func validateDrives(drives []Drive) error {
 	for _, drive := range drives {
 		switch drive.Type {
 		case DriveTypeDisk:
-			if drive.Size == "" {
-				return fmt.Errorf("disk drive requires a size")
+			if drive.Size == "" && drive.Image == "" {
+				return fmt.Errorf("disk drive requires a size or an image")
 			}
 
 			hasDisk = true
@@ -140,6 +169,14 @@ func prepareDrives(vmDir string, drives []Drive) error {
 
 			diskPath := filepath.Join(vmDir, filename)
 
+			if drive.Image != "" {
+				if err := createDiskFromImage(diskPath, drive.Image, drive.Size); err != nil {
+					return err
+				}
+
+				continue
+			}
+
 			if err := createDisk(diskPath, drive.Size); err != nil {
 				return err
 			}
@@ -174,6 +211,54 @@ func createDisk(path string, size string) error {
 		return fmt.Errorf(
 			"create disk %q: %w: %s",
 			path,
+			err,
+			string(output),
+		)
+	}
+
+	return nil
+}
+
+// createDiskFromImage copies a disk image (any format qemu-img reads, e.g. a
+// qcow2 cloud image) into a standalone qcow2 disk of the VM and optionally
+// grows it to size. The source image is left untouched and may be removed
+// afterwards.
+func createDiskFromImage(path, image, size string) error {
+	if _, err := os.Stat(image); err != nil {
+		return fmt.Errorf("disk image %q: %w", image, err)
+	}
+
+	output, err := exec.Command(
+		"qemu-img",
+		"convert",
+		"-O", "qcow2",
+		image,
+		path,
+	).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf(
+			"copy disk image %q: %w: %s",
+			image,
+			err,
+			string(output),
+		)
+	}
+
+	if size == "" {
+		return nil
+	}
+
+	output, err = exec.Command(
+		"qemu-img",
+		"resize",
+		path,
+		size,
+	).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf(
+			"resize disk %q to %s: %w: %s",
+			path,
+			size,
 			err,
 			string(output),
 		)

@@ -34,6 +34,8 @@ type Drive struct {
 	Path     string
 	Size     string
 	ReadOnly bool
+	// Image is a disk image (e.g. a cloud image) the disk is created from.
+	Image string `json:",omitempty"`
 }
 
 type ConsoleType string
@@ -49,6 +51,10 @@ type Config struct {
 	Memory        string
 	Drives        []Drive
 	BootFromCDROM bool
+
+	// UserData is cloud-init user-data. When set, hyve creates a NoCloud
+	// seed ISO for the VM on create.
+	UserData string `json:",omitempty"`
 
 	Network NetworkConfig
 

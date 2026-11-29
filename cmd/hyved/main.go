@@ -664,14 +664,16 @@ func handleConnection(
 				Path:     drive.Path,
 				Size:     drive.Size,
 				ReadOnly: drive.ReadOnly,
+				Image:    drive.Image,
 			})
 		}
 
 		err := manager.Create(vm.Definition{
-			Name:   request.Config.Name,
-			CPUs:   request.Config.CPUs,
-			Memory: request.Config.Memory,
-			Drives: drives,
+			Name:     request.Config.Name,
+			CPUs:     request.Config.CPUs,
+			Memory:   request.Config.Memory,
+			Drives:   drives,
+			UserData: request.Config.UserData,
 			Network: vm.NetworkConfig{
 				Mode:      vm.NetworkMode(request.Config.Network.Mode),
 				Interface: request.Config.Network.Interface,
@@ -732,7 +734,7 @@ func handleConnection(
 				Interface: def.Network.Interface,
 				MAC:       def.Network.MAC,
 			},
-			BootFromCDROM: true,
+			BootFromCDROM: def.BootFromCDROM(),
 			ConsoleType:   qemu.ConsoleVNC,
 		})
 

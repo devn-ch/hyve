@@ -1,0 +1,30 @@
+#cloud-config
+# Alpine cloud image with QEMU guest agent, used by "hyve stop" for a fast,
+# clean shutdown and by "hyve info" for the guest IP addresses.
+#
+#   hyve create alpine --cpus 1 --memory 512 \
+#     --drive disk:./alpine-3.24.4-x86_64-cloudinit-r0.qcow2,size=4G \
+#     --cloud-init examples/cloud-init/alpine-qga.yaml
+
+hostname: alpine
+
+# Console login for the default user "alpine". Change the password or use
+# ssh_authorized_keys instead.
+password: alpine
+chpasswd:
+  expire: false
+ssh_pwauth: false
+# ssh_authorized_keys:
+#   - ssh-ed25519 AAAA... you@host
+
+# qemu-guest-agent lives in the community repository.
+bootcmd:
+  - sed -i 's|^#\(.*/community\)$|\1|' /etc/apk/repositories
+
+package_update: true
+packages:
+  - qemu-guest-agent
+
+runcmd:
+  - rc-update add qemu-guest-agent default
+  - rc-service qemu-guest-agent start
