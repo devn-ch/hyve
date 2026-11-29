@@ -243,8 +243,25 @@ func (c *QMPClient) SetDeadline(t time.Time) error {
 	return c.conn.SetDeadline(t)
 }
 
+// qmpCommandTimeout bounds how long a single lifecycle command may wait
+// for its response, so a wedged monitor cannot block the caller forever.
+const qmpCommandTimeout = 5 * time.Second
+
+// SystemPowerdown asks the guest to shut down via an ACPI power button
+// event. The guest may ignore it (e.g. no acpid running).
 func (c *QMPClient) SystemPowerdown() error {
+	_ = c.conn.SetDeadline(time.Now().Add(qmpCommandTimeout))
+	defer c.conn.SetDeadline(time.Time{})
+
 	return c.execute("system_powerdown")
+}
+
+// Quit terminates QEMU immediately, without involving the guest.
+func (c *QMPClient) Quit() error {
+	_ = c.conn.SetDeadline(time.Now().Add(qmpCommandTimeout))
+	defer c.conn.SetDeadline(time.Time{})
+
+	return c.execute("quit")
 }
 
 func (c *QMPClient) Close() error {

@@ -231,6 +231,19 @@ func (q *QEMU) Stop() error {
 	return nil
 }
 
+// Kill terminates the QEMU process immediately with SIGKILL.
+func (q *QEMU) Kill() error {
+	if q.cmd == nil || q.cmd.Process == nil {
+		return nil
+	}
+
+	if err := q.cmd.Process.Kill(); err != nil {
+		return fmt.Errorf("kill qemu: %w", err)
+	}
+
+	return nil
+}
+
 // PID returns the process ID of the running QEMU process, or 0.
 func (q *QEMU) PID() int {
 	if q.cmd == nil || q.cmd.Process == nil {
