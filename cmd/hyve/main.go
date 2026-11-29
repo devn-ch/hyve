@@ -301,6 +301,9 @@ func main() {
 	case "stop":
 		stop()
 
+	case "eject":
+		eject()
+
 	case "destroy":
 		destroy()
 
@@ -489,6 +492,44 @@ func stop() {
 	}
 
 	fmt.Printf("VM %q stopped\n", name)
+}
+
+func eject() {
+	if len(os.Args) < 3 {
+		fmt.Fprintln(os.Stderr, "hyve: VM name is required")
+		os.Exit(1)
+	}
+
+	name := os.Args[2]
+
+	conn := connect()
+	defer conn.Close()
+
+	request := Request{
+		Command: "eject",
+		Config: qemu.Config{
+			Name: name,
+		},
+	}
+
+	if err := json.NewEncoder(conn).Encode(request); err != nil {
+		fmt.Fprintf(os.Stderr, "hyve: send request: %v\n", err)
+		os.Exit(1)
+	}
+
+	var response Response
+
+	if err := json.NewDecoder(conn).Decode(&response); err != nil {
+		fmt.Fprintf(os.Stderr, "hyve: read response: %v\n", err)
+		os.Exit(1)
+	}
+
+	if !response.OK {
+		fmt.Fprintf(os.Stderr, "hyve: %s\n", response.Error)
+		os.Exit(1)
+	}
+
+	fmt.Printf("cdrom removed from VM %q, it now boots from disk\n", name)
 }
 
 func destroy() {
@@ -683,6 +724,7 @@ func usage() {
 	fmt.Println("  hyve info [name]")
 	fmt.Println("  hyve list")
 	fmt.Println("  hyve stop <name>")
+	fmt.Println("  hyve eject <name>     Remove the cdrom (e.g. after OS install)")
 	fmt.Println("  hyve destroy <name>")
 	fmt.Println("  hyve console <name> [options]")
 	fmt.Println("  hyve dashboard [options]")

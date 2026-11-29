@@ -247,6 +247,17 @@ func (c *QMPClient) SystemPowerdown() error {
 	return c.execute("system_powerdown")
 }
 
+// Eject removes the medium from the given removable block device. The
+// eject is forced, because guest installers usually lock the CD-ROM tray.
+func (c *QMPClient) Eject(device string) error {
+	_, err := c.executeWithArgs("eject", map[string]interface{}{
+		"device": device,
+		"force":  true,
+	})
+
+	return err
+}
+
 func (c *QMPClient) Close() error {
 	if c.conn == nil {
 		return nil

@@ -523,6 +523,14 @@ start this VM
 ./bin/hyve run test
 ```
 
+after the OS installation, remove the installer ISO, so the VM boots from its disk
+```sh
+./bin/hyve eject test
+```
+This removes the cdrom drive from the VM definition. If the VM is running, the
+medium is also ejected immediately, so a reboot from inside the guest (e.g. at
+the end of the installer) no longer boots the live ISO again.
+
 create a VM config with a bridge network
 ```sh
 ./bin/hyve create test \
