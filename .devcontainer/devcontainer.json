@@ -10,6 +10,13 @@
     "runArgs": [
         "--device=/dev/kvm"
     ],
+    "forwardPorts": [5900],
+    "portsAttributes": {
+        "5900": {
+            "label": "VM console (VNC)",
+            "onAutoForward": "silent"
+        }
+    },
     "customizations": {
         "vscode": {
             "extensions": [

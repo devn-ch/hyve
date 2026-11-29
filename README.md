@@ -195,6 +195,31 @@ Activate the QEMU guest agent feature in your VM.
 ```sh
 sudo systemctl enable --now qemu-guest-agent
 ```
+
+Current implementation (QMP):
+```
+hyve stop <VM>
+   │
+   ▼
+  QMP system_powerdown (ACPI)
+   │
+   ├── guest shuts down → done
+   │
+   └── HYVE_STOP_TIMEOUT (default 60s)
+           │
+           ▼
+        QMP quit (or SIGTERM)
+           │
+           └── 10s → SIGKILL
+```
+
+Guests without an ACPI handler (e.g. Alpine without `acpid`) ignore
+`system_powerdown`; they are terminated after `HYVE_STOP_TIMEOUT`. Running
+`hyve stop <VM>` again while the VM is `stopping` forces it off immediately.
+On Alpine, enable ACPI handling for a clean shutdown:
+```sh
+rc-update add acpid default && rc-service acpid start
+```
 </details>
 
 
@@ -271,11 +296,37 @@ sudo HYVE_QEMU_DISPLAY=spice-app ./bin/hyved
 `spice-app` requires the QEMU GUI/SPICE packages (e.g. `qemu-system-gui` on
 Debian/Ubuntu, `qemu-ui-spice-app` on Fedora).
 
-`hyve stop <VM>` sends an ACPI power button event and waits for the guest to
-shut down. Guests without an ACPI handler (e.g. Alpine without `acpid`) ignore
-it; after `HYVE_STOP_TIMEOUT` (default `60s`) QEMU is terminated via QMP `quit`
-and, if necessary, killed. Running `hyve stop <VM>` again while the VM is
-`stopping` forces it off immediately.
+### Console on a server or in a dev container
+
+`hyve console` starts `remote-viewer` only when a graphical display is
+available (`DISPLAY` or `WAYLAND_DISPLAY`). On a headless server or in a dev
+container it serves the VNC console only, on `127.0.0.1:5900`, and you connect
+a viewer from your workstation:
+
+```sh
+# on the server
+sudo hyve console test
+```
+
+```sh
+# on your workstation
+ssh -L 5900:localhost:5900 <user>@<server>
+remote-viewer vnc://localhost:5900
+```
+
+In a dev container, VS Code forwards port 5900, so `remote-viewer
+vnc://localhost:5900` on the host is enough.
+
+Under `sudo` on a desktop, `remote-viewer` is started as the invoking user so it
+may use your X/Wayland session.
+
+Options:
+* `--viewer` always starts `remote-viewer`
+* `--no-viewer` only serves VNC, even when a display is available
+* `--listen <addr>` picks another address/port, e.g. `--listen 0.0.0.0:5900`
+  when publishing the port with `docker run -p 5900:5900`
+
+Several viewers can connect at the same time.
 
 ```
 hyve console test
