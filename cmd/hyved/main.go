@@ -70,6 +70,7 @@ type managedVM struct {
 	qgaSocket     string
 	consoleSocket string
 	network       *network.Network
+	cdroms        int
 	// done is closed once the QEMU process has exited and its
 	// resources have been released.
 	done chan struct{}
@@ -188,6 +189,7 @@ func (m *VMManager) Start(ctx context.Context, cfg qemu.Config) error {
 			Memory: cfg.Memory,
 		},
 		qemu:          qemu.New(),
+		cdroms:        countCDROMs(cfg.Drives),
 		qmpSocket:     qmpSocket,
 		qgaSocket:     qgaSocket,
 		consoleSocket: consoleSocket,
@@ -653,6 +655,76 @@ func (m *VMManager) Destroy(name string) error {
 	return nil
 }
 
+func countCDROMs(drives []qemu.Drive) int {
+	count := 0
+
+	for _, drive := range drives {
+		if drive.Type == qemu.DriveTypeCDROM {
+			count++
+		}
+	}
+
+	return count
+}
+
+// Eject removes the CD-ROM drives from the VM definition, so the VM boots
+// from its disk on the next start. If the VM is running, the media are
+// also ejected immediately, so a reboot from inside the guest (e.g. at the
+// end of an OS installation) no longer boots the installer again.
+func (m *VMManager) Eject(name string) error {
+	if _, err := m.store.RemoveCDROMs(name); err != nil {
+		return err
+	}
+
+	log.Printf("removed cdrom drives from VM %q", name)
+
+	m.mu.Lock()
+
+	entry, exists := m.vms[name]
+	if !exists || entry.info.State != vm.StateRunning || entry.cdroms == 0 {
+		m.mu.Unlock()
+		return nil
+	}
+
+	qmpSocket := entry.qmpSocket
+	cdroms := entry.cdroms
+
+	m.mu.Unlock()
+
+	client, err := qemu.ConnectQMP(qmpSocket)
+	if err != nil {
+		return fmt.Errorf(
+			"cdrom removed from VM %q definition, but live eject failed "+
+				"(takes effect on next start): %w",
+			name,
+			err,
+		)
+	}
+
+	defer client.Close()
+
+	_ = client.SetDeadline(time.Now().Add(5 * time.Second))
+
+	for i := 0; i < cdroms; i++ {
+		if err := client.Eject(qemu.CDROMDeviceID(i)); err != nil {
+			return fmt.Errorf(
+				"cdrom removed from VM %q definition, but live eject failed "+
+					"(takes effect on next start): %w",
+				name,
+				err,
+			)
+		}
+	}
+
+	m.mu.Lock()
+	entry.cdroms = 0
+	m.mu.Unlock()
+
+	log.Printf("ejected cdrom media of running VM %q", name)
+
+	return nil
+}
+
 func (m *VMManager) LoadDefinition(name string) (vm.Definition, error) {
 	return m.store.Load(name)
 }
@@ -831,7 +903,7 @@ func handleConnection(
 				Interface: def.Network.Interface,
 				MAC:       def.Network.MAC,
 			},
-			BootFromCDROM: true,
+			BootFromCDROM: def.HasCDROM(),
 			ConsoleType:   qemu.ConsoleVNC,
 		})
 
@@ -849,6 +921,21 @@ func handleConnection(
 
 	case "stop":
 		err := manager.Stop(request.Config.Name, request.Force)
+
+		if err != nil {
+			_ = json.NewEncoder(conn).Encode(Response{
+				OK:    false,
+				Error: err.Error(),
+			})
+			return
+		}
+
+		_ = json.NewEncoder(conn).Encode(Response{
+			OK: true,
+		})
+
+	case "eject":
+		err := manager.Eject(request.Config.Name)
 
 		if err != nil {
 			_ = json.NewEncoder(conn).Encode(Response{

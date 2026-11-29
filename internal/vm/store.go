@@ -92,6 +92,72 @@ func (s *Store) Create(def Definition) error {
 	return nil
 }
 
+// HasCDROM reports whether the definition contains a CD-ROM drive.
+func (d Definition) HasCDROM() bool {
+	for _, drive := range d.Drives {
+		if drive.Type == DriveTypeCDROM {
+			return true
+		}
+	}
+
+	return false
+}
+
+// RemoveCDROMs removes all CD-ROM drives from the VM definition, so the
+// VM boots from its disk on the next start. It returns the removed drives.
+func (s *Store) RemoveCDROMs(name string) ([]Drive, error) {
+	def, err := s.Load(name)
+	if err != nil {
+		return nil, err
+	}
+
+	kept := make([]Drive, 0, len(def.Drives))
+	removed := make([]Drive, 0)
+
+	for _, drive := range def.Drives {
+		if drive.Type == DriveTypeCDROM {
+			removed = append(removed, drive)
+			continue
+		}
+
+		kept = append(kept, drive)
+	}
+
+	if len(removed) == 0 {
+		return nil, fmt.Errorf("VM %q has no cdrom drive", name)
+	}
+
+	def.Drives = kept
+
+	if err := s.save(def); err != nil {
+		return nil, err
+	}
+
+	return removed, nil
+}
+
+// save atomically replaces the stored definition of an existing VM.
+func (s *Store) save(def Definition) error {
+	data, err := json.MarshalIndent(def, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode VM definition: %w", err)
+	}
+
+	path := filepath.Join(s.BaseDir, def.Name, "vm.json")
+	tmp := path + ".tmp"
+
+	if err := os.WriteFile(tmp, data, 0644); err != nil {
+		return fmt.Errorf("write VM definition: %w", err)
+	}
+
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("write VM definition: %w", err)
+	}
+
+	return nil
+}
+
 func validateDrives(drives []Drive) error {
 	if len(drives) == 0 {
 		return fmt.Errorf("at least one --drive is required")

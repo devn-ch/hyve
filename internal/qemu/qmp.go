@@ -256,6 +256,17 @@ func (c *QMPClient) SystemPowerdown() error {
 	return c.execute("system_powerdown")
 }
 
+// Eject removes the medium from the given removable block device. The
+// eject is forced, because guest installers usually lock the CD-ROM tray.
+func (c *QMPClient) Eject(device string) error {
+	_, err := c.executeWithArgs("eject", map[string]interface{}{
+		"device": device,
+		"force":  true,
+	})
+
+	return err
+}
+
 // Quit terminates QEMU immediately, without involving the guest.
 func (c *QMPClient) Quit() error {
 	_ = c.conn.SetDeadline(time.Now().Add(qmpCommandTimeout))

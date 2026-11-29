@@ -36,6 +36,12 @@ type Drive struct {
 	ReadOnly bool
 }
 
+// CDROMDeviceID returns the block device ID of the n-th CD-ROM drive
+// (counted from 0). It is used to eject the medium via QMP.
+func CDROMDeviceID(n int) string {
+	return fmt.Sprintf("cdrom%d", n)
+}
+
 type ConsoleType string
 
 const (
@@ -117,6 +123,8 @@ func (q *QEMU) Start(ctx context.Context, cfg Config) error {
 		)
 	}
 
+	cdromIndex := 0
+
 	for _, drive := range cfg.Drives {
 		switch drive.Type {
 		case DriveTypeDisk:
@@ -132,10 +140,13 @@ func (q *QEMU) Start(ctx context.Context, cfg Config) error {
 			args = append(args,
 				"-drive",
 				fmt.Sprintf(
-					"file=%s,media=cdrom,readonly=on",
+					"file=%s,media=cdrom,readonly=on,id=%s",
 					drive.Path,
+					CDROMDeviceID(cdromIndex),
 				),
 			)
+
+			cdromIndex++
 
 		default:
 			return fmt.Errorf("unsupported drive type %q", drive.Type)
