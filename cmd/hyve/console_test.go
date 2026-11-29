@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseConsoleArgs(t *testing.T) {
 	tests := []struct {
@@ -38,5 +41,30 @@ func TestParseConsoleArgs(t *testing.T) {
 		if opts.name != tt.name || opts.listen != tt.listen || opts.noViewer != tt.noViewer {
 			t.Errorf("%v: got %+v", tt.args, opts)
 		}
+	}
+}
+
+func TestViewerEnvReplacesIdentity(t *testing.T) {
+	env := viewerEnv(
+		[]string{"HOME=/root", "USER=root", "DISPLAY=:0", "XAUTHORITY=/root/.Xauthority"},
+		4242, "alice", "/home/alice",
+	)
+
+	got := map[string]string{}
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		got[k] = v
+	}
+
+	if got["HOME"] != "/home/alice" || got["USER"] != "alice" || got["LOGNAME"] != "alice" {
+		t.Errorf("identity not replaced: %v", env)
+	}
+
+	if got["DISPLAY"] != ":0" {
+		t.Errorf("DISPLAY lost: %v", env)
+	}
+
+	if _, ok := got["XAUTHORITY"]; ok {
+		t.Errorf("root XAUTHORITY kept: %v", env)
 	}
 }

@@ -169,7 +169,6 @@ func console() {
 		fmt.Fprintln(os.Stderr, "      in a container or over SSH, serve VNC only and connect from the host:")
 		fmt.Fprintf(os.Stderr, "        sudo ./bin/hyve console %s --no-viewer\n", opts.name)
 		fmt.Fprintf(os.Stderr, "        remote-viewer vnc://localhost:5900   (on the host)\n")
-		fmt.Fprintln(os.Stderr, "      with sudo on a desktop, keep the display: sudo -E ./bin/hyve console ...")
 		os.Exit(1)
 	}
 
@@ -228,6 +227,7 @@ func console() {
 		)
 		viewer.Stdout = os.Stdout
 		viewer.Stderr = os.Stderr
+		runAsInvokingUser(viewer)
 
 		if err := viewer.Start(); err != nil {
 			fmt.Fprintf(os.Stderr, "hyve: start remote-viewer: %v\n", err)
