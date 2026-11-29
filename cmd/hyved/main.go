@@ -70,7 +70,8 @@ type managedVM struct {
 	qgaSocket     string
 	consoleSocket string
 	network       *network.Network
-	cdroms        int
+	// cdroms holds the QMP device IDs of the ejectable CD-ROMs.
+	cdroms []string
 	// done is closed once the QEMU process has exited and its
 	// resources have been released.
 	done chan struct{}
@@ -189,7 +190,7 @@ func (m *VMManager) Start(ctx context.Context, cfg qemu.Config) error {
 			Memory: cfg.Memory,
 		},
 		qemu:          qemu.New(),
-		cdroms:        countCDROMs(cfg.Drives),
+		cdroms:        ejectableCDROMs(cfg.Drives),
 		qmpSocket:     qmpSocket,
 		qgaSocket:     qgaSocket,
 		consoleSocket: consoleSocket,
@@ -655,16 +656,26 @@ func (m *VMManager) Destroy(name string) error {
 	return nil
 }
 
-func countCDROMs(drives []qemu.Drive) int {
-	count := 0
+// ejectableCDROMs returns the QMP device IDs of the CD-ROM drives that
+// hyve eject removes. The cloud-init seed ISO is kept.
+func ejectableCDROMs(drives []qemu.Drive) []string {
+	var ids []string
+
+	index := 0
 
 	for _, drive := range drives {
-		if drive.Type == qemu.DriveTypeCDROM {
-			count++
+		if drive.Type != qemu.DriveTypeCDROM {
+			continue
 		}
+
+		if !drive.Seed {
+			ids = append(ids, qemu.CDROMDeviceID(index))
+		}
+
+		index++
 	}
 
-	return count
+	return ids
 }
 
 // Eject removes the CD-ROM drives from the VM definition, so the VM boots
@@ -681,7 +692,7 @@ func (m *VMManager) Eject(name string) error {
 	m.mu.Lock()
 
 	entry, exists := m.vms[name]
-	if !exists || entry.info.State != vm.StateRunning || entry.cdroms == 0 {
+	if !exists || entry.info.State != vm.StateRunning || len(entry.cdroms) == 0 {
 		m.mu.Unlock()
 		return nil
 	}
@@ -705,8 +716,8 @@ func (m *VMManager) Eject(name string) error {
 
 	_ = client.SetDeadline(time.Now().Add(5 * time.Second))
 
-	for i := 0; i < cdroms; i++ {
-		if err := client.Eject(qemu.CDROMDeviceID(i)); err != nil {
+	for _, device := range cdroms {
+		if err := client.Eject(device); err != nil {
 			return fmt.Errorf(
 				"cdrom removed from VM %q definition, but live eject failed "+
 					"(takes effect on next start): %w",
@@ -717,7 +728,7 @@ func (m *VMManager) Eject(name string) error {
 	}
 
 	m.mu.Lock()
-	entry.cdroms = 0
+	entry.cdroms = nil
 	m.mu.Unlock()
 
 	log.Printf("ejected cdrom media of running VM %q", name)
@@ -835,14 +846,16 @@ func handleConnection(
 				Path:     drive.Path,
 				Size:     drive.Size,
 				ReadOnly: drive.ReadOnly,
+				Image:    drive.Image,
 			})
 		}
 
 		err := manager.Create(vm.Definition{
-			Name:   request.Config.Name,
-			CPUs:   request.Config.CPUs,
-			Memory: request.Config.Memory,
-			Drives: drives,
+			Name:     request.Config.Name,
+			CPUs:     request.Config.CPUs,
+			Memory:   request.Config.Memory,
+			Drives:   drives,
+			UserData: request.Config.UserData,
 			Network: vm.NetworkConfig{
 				Mode:      vm.NetworkMode(request.Config.Network.Mode),
 				Interface: request.Config.Network.Interface,
@@ -890,6 +903,7 @@ func handleConnection(
 				Path:     path,
 				Size:     drive.Size,
 				ReadOnly: drive.ReadOnly,
+				Seed:     drive.Seed,
 			})
 		}
 

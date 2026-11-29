@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -175,6 +177,27 @@ func parseCreateArgs(args []string) (qemu.Config, error) {
 
 			cfg.Network.Interface = value
 
+		case arg == "--cloud-init":
+			if i+1 >= len(args) {
+				return qemu.Config{}, fmt.Errorf("--cloud-init requires a value")
+			}
+
+			userData, err := readUserData(args[i+1])
+			if err != nil {
+				return qemu.Config{}, err
+			}
+
+			cfg.UserData = userData
+			i++
+
+		case strings.HasPrefix(arg, "--cloud-init="):
+			userData, err := readUserData(strings.TrimPrefix(arg, "--cloud-init="))
+			if err != nil {
+				return qemu.Config{}, err
+			}
+
+			cfg.UserData = userData
+
 		case arg == "--mac":
 			if i+1 >= len(args) {
 				return qemu.Config{}, fmt.Errorf("--mac requires a value")
@@ -237,27 +260,37 @@ func parseNetworkMode(value string) (qemu.NetworkMode, error) {
 	}
 }
 
+// sizePattern matches disk sizes as accepted by qemu-img, e.g. 10G, 512M.
+var sizePattern = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?[KMGTPE]?$`)
+
+// parseDrive parses a --drive value:
+//
+//	disk:SIZE                 empty disk, e.g. disk:10G
+//	disk:IMAGE[,size=SIZE]    disk copied from an image, e.g. a cloud image
+//	cdrom:PATH                ISO image
 func parseDrive(value string) (qemu.Drive, error) {
 	parts := strings.SplitN(value, ":", 2)
 
 	if len(parts) != 2 || parts[1] == "" {
 		return qemu.Drive{}, fmt.Errorf(
-			"invalid --drive %q, expected disk:SIZE or cdrom:PATH",
+			"invalid --drive %q, expected disk:SIZE, disk:IMAGE[,size=SIZE] or cdrom:PATH",
 			value,
 		)
 	}
 
 	switch parts[0] {
 	case "disk":
-		return qemu.Drive{
-			Type: qemu.DriveTypeDisk,
-			Size: parts[1],
-		}, nil
+		return parseDisk(parts[1])
 
 	case "cdrom":
+		path, err := filepath.Abs(parts[1])
+		if err != nil {
+			return qemu.Drive{}, err
+		}
+
 		return qemu.Drive{
 			Type:     qemu.DriveTypeCDROM,
-			Path:     parts[1],
+			Path:     path,
 			ReadOnly: true,
 		}, nil
 
@@ -267,6 +300,57 @@ func parseDrive(value string) (qemu.Drive, error) {
 			parts[0],
 		)
 	}
+}
+
+func parseDisk(value string) (qemu.Drive, error) {
+	drive := qemu.Drive{Type: qemu.DriveTypeDisk}
+
+	if sizePattern.MatchString(strings.ToUpper(value)) {
+		drive.Size = value
+		return drive, nil
+	}
+
+	image, options, _ := strings.Cut(value, ",")
+
+	if options != "" {
+		for _, option := range strings.Split(options, ",") {
+			key, val, _ := strings.Cut(option, "=")
+
+			switch {
+			case key == "size" && sizePattern.MatchString(strings.ToUpper(val)):
+				drive.Size = val
+			default:
+				return qemu.Drive{}, fmt.Errorf(
+					"invalid disk option %q, expected size=SIZE",
+					option,
+				)
+			}
+		}
+	}
+
+	// hyved resolves paths relative to its own working directory.
+	path, err := filepath.Abs(image)
+	if err != nil {
+		return qemu.Drive{}, err
+	}
+
+	if _, err := os.Stat(path); err != nil {
+		return qemu.Drive{}, fmt.Errorf("disk image: %w", err)
+	}
+
+	drive.Image = path
+
+	return drive, nil
+}
+
+// readUserData reads a cloud-init user-data file.
+func readUserData(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read cloud-init user-data: %w", err)
+	}
+
+	return string(data), nil
 }
 
 func main() {
@@ -753,7 +837,9 @@ func usage() {
 	fmt.Println("create options:")
 	fmt.Println("  --cpus <n>            Number of CPUs")
 	fmt.Println("  --memory <size>       Memory size, e.g. 512M")
-	fmt.Println("  --drive <type:value>  disk:SIZE or cdrom:PATH")
+	fmt.Println("  --drive <type:value>  disk:SIZE, disk:IMAGE[,size=SIZE] or cdrom:PATH")
+	fmt.Println("                        (disk:IMAGE copies e.g. a cloud image)")
+	fmt.Println("  --cloud-init <file>   cloud-init user-data (creates a NoCloud seed ISO)")
 	fmt.Println("  --network <mode>      nat, bridge, tap, or none")
 	fmt.Println("  --interface <name>    Bridge or TAP interface")
 	fmt.Println("  --mac <address>       MAC address")

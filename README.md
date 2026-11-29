@@ -108,6 +108,59 @@ QGA → Guest-IP
 
 
 <details>
+ <summary><h3>HYVE - Cloud images and cloud-init</h3></summary>
+
+Instead of installing from an ISO, a VM can start from a cloud image that
+cloud-init configures on first boot (e.g. installing `qemu-guest-agent`).
+
+Prerequisites on the host: `qemu-img` and one of `xorriso`, `genisoimage` or
+`mkisofs` for the seed ISO.
+```sh
+sudo dnf install xorriso      # Fedora
+sudo apt install xorriso      # Debian/Ubuntu
+```
+
+Download a cloud image with cloud-init, e.g. the Alpine "cloudinit" image for
+x86_64 from https://alpinelinux.org/cloud/, then:
+```sh
+sudo ./bin/hyve create alpine --cpus 1 --memory 512 \
+  --drive disk:$(pwd)/alpine-3.24.4-x86_64-cloudinit-r0.qcow2,size=4G \
+  --cloud-init examples/cloud-init/alpine-qga.yaml
+sudo ./bin/hyve run alpine
+```
+
+```
+hyve create --drive disk:IMAGE,size=SIZE --cloud-init user-data.yaml
+       │
+       ├── qemu-img convert IMAGE → disk-0.qcow2   (standalone copy)
+       ├── qemu-img resize disk-0.qcow2 SIZE        (optional)
+       │
+       └── cloud-init/
+              ├── user-data
+              └── meta-data  (instance-id, hostname = VM name)
+                     │
+                     ▼
+              seed.iso (volume "cidata", attached as CD-ROM)
+
+hyve run
+       │
+       ▼
+  boot from disk → cloud-init reads seed.iso → packages, users, runcmd
+```
+
+* `disk:IMAGE` copies the image, so the downloaded file stays unchanged and can
+  be reused for several VMs. Without `size=` the disk keeps the image size.
+* The user-data must start with `#cloud-config` (or `#!` for a script).
+* `examples/cloud-init/alpine-qga.yaml` enables the community repository,
+  installs and starts `qemu-guest-agent` and sets the console password of the
+  user `alpine`.
+* cloud-init runs on the first boot only (per instance-id); changing the
+  user-data of an existing VM requires recreating it.
+* `hyve eject` keeps the seed ISO; it only removes installer CD-ROMs.
+</details>
+
+
+<details>
  <summary><h3>HYVE - QMP and QGA</h3></summary>
 
 ```
